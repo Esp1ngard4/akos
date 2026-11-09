@@ -910,6 +910,11 @@ def milestone_map(wbs, as_of, focus=None):
     opens = ([wbs.items[r] for r in told_rows if r in wbs.items and wbs.items[r].get("Status") not in CLOSED]
              if focus is not None else wbs.open_key_deliverables())
     later = []
+    import wbs as WBS
+    data = getattr(wbs, "data", None)
+    # Each card carries its effective category, drawn as a colour stripe with
+    # a legend; the calendar is the view that groups by it.
+    cat = lambda rid: (WBS.effective_category(data, rid)[0] if data else wbs.items.get(rid, {}).get("Category")) or None
 
     def place(card, eff):
         """Open work by its date. In the window it is a card in its
@@ -932,7 +937,8 @@ def milestone_map(wbs, as_of, focus=None):
         eff = plan or base
         card = {"id": kd["ID"], "title": kd["Title"], "status": kd.get("Status"),
                 "baseline": base["text"] if base else None, "plan": plan["text"] if plan else None,
-                "late": bool(base and plan and D.variance(base, plan)["amount"] > 0), "cue": None}
+                "late": bool(base and plan and D.variance(base, plan)["amount"] > 0), "cue": None,
+                "category": cat(kd["ID"])}
         if not eff:
             unscheduled.append(card)
             continue
@@ -955,13 +961,11 @@ def milestone_map(wbs, as_of, focus=None):
         key = min(actual["end"][:7], keys[-1])
         buckets[key].insert(0, {"id": kd["ID"], "title": kd["Title"], "status": "Done",
                                 "baseline": base["text"] if base else None, "plan": None,
-                                "delivered": actual["text"], "cue": None,
+                                "delivered": actual["text"], "cue": None, "category": cat(kd["ID"]),
                                 "late": bool(base and D.variance(base, actual)["amount"] > 0)})
     # Milestones sit beside the deliverables, placed by the same rules: reached
     # ones where they landed, open ones by plan, else baseline. Their
     # state is wbs.py's, never recomputed here.
-    import wbs as WBS
-    data = getattr(wbs, "data", None)
     kids = WBS.kids_of(data) if data else {}
     for m in (WBS.milestones(data) if data else []):
         st = WBS.milestone_state(data, m, kids)
@@ -995,7 +999,8 @@ def milestone_map(wbs, as_of, focus=None):
     later.sort(key=lambda d: d["due_sort"])
     return {"months": [{"key": k, "label": label(k),
                         "current": k == as_of.isoformat()[:7], "items": buckets[k]} for k in keys],
-            "unscheduled": unscheduled, "earlier": earlier, "later": later}
+            "unscheduled": unscheduled, "earlier": earlier, "later": later,
+            "categories": WBS.vocabulary(data, "category") if data else []}
 
 
 def previous_record(folder, kind, before):
@@ -1542,17 +1547,20 @@ CSS = """
   --muted:#898781; --grid:#e1e0d9; --s1:#2a78d6;
   --good:#0ca30c; --warn:#fab219; --crit:#d03b3b; --none:#c3c2b7;
   --goodbg:#e8f5e8; --warnbg:#fdf3dc; --critbg:#f9e6e6; --nonebg:#efeee9; --donebg:#e3edfa;
-  --goodink:#0a6e0a; --critink:#a82828; }
+  --goodink:#0a6e0a; --critink:#a82828;
+  --c1:#2a78d6; --c2:#e87ba4; --c3:#6250d6; --c4:#4cc3d9; --c5:#184f95; --c6:#9085e9; }
 @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { color-scheme: dark;
   --page:#0d0d0d; --surface:#1a1a19; --border:rgba(255,255,255,0.10); --ink:#ffffff; --ink2:#c3c2b7;
   --muted:#898781; --grid:#2c2c2a; --s1:#3987e5;
   --goodbg:#16301a; --warnbg:#3a2f12; --critbg:#3a1a1a; --nonebg:#262624; --donebg:#17263a;
-  --goodink:#6fd66f; --critink:#f08a8a; } }
+  --goodink:#6fd66f; --critink:#f08a8a;
+  --c1:#0961bd; --c2:#9f3964; --c3:#5b47cd; --c4:#20a3b9; --c5:#2d63ab; --c6:#8d82e6; } }
 :root[data-theme="dark"] { color-scheme: dark;
   --page:#0d0d0d; --surface:#1a1a19; --border:rgba(255,255,255,0.10); --ink:#ffffff; --ink2:#c3c2b7;
   --muted:#898781; --grid:#2c2c2a; --s1:#3987e5;
   --goodbg:#16301a; --warnbg:#3a2f12; --critbg:#3a1a1a; --nonebg:#262624; --donebg:#17263a;
-  --goodink:#6fd66f; --critink:#f08a8a; }
+  --goodink:#6fd66f; --critink:#f08a8a;
+  --c1:#0961bd; --c2:#9f3964; --c3:#5b47cd; --c4:#20a3b9; --c5:#2d63ab; --c6:#8d82e6; }
 * { box-sizing:border-box; margin:0; padding:0; }
 body { font-family: system-ui, -apple-system, "Segoe UI", sans-serif; background:var(--page); color:var(--ink);
   font-size:13px; line-height:1.5; padding:20px 16px; }
@@ -1639,6 +1647,9 @@ td { padding:6px 8px; border-bottom:1px solid var(--grid); vertical-align:top; f
 .risk-title { font-weight:600; flex:1; }
 .risk-desc { font-size:12px; color:var(--ink2); margin-top:4px; }
 .risk-desc strong { color:var(--ink); }
+.risk-desc p { margin:0 0 4px; } .risk-desc p:last-child { margin-bottom:0; }
+.risk-mark { font-size:11px; color:var(--ink2); font-style:italic; margin-top:3px; }
+.risk-mark::before { content:"⚑ "; font-style:normal; }
 .risk-parts { display:grid; grid-template-columns:72px minmax(0,1fr); gap:5px 10px; margin:8px 0 2px; font-size:12px; }
 .risk-parts dt { font-size:10px; font-weight:700; text-transform:uppercase; letter-spacing:.5px; color:var(--muted); padding-top:2px; }
 .risk-parts dd { margin:0; color:var(--ink2); min-width:0; }
@@ -1650,6 +1661,12 @@ td { padding:6px 8px; border-bottom:1px solid var(--grid); vertical-align:top; f
 @media (max-width:600px) { .risk-parts { grid-template-columns:1fr; } .risk-parts dt { padding-top:6px; } }
 .stale { font-size:11px; color:var(--muted); font-style:italic; white-space:nowrap; }
 .lanes { display:grid; gap:14px; }
+.ms[class*="cat-"] { border-left:3px solid var(--cat); padding-left:6px; }
+.cat-1 { --cat:var(--c1); } .cat-2 { --cat:var(--c2); } .cat-3 { --cat:var(--c3); }
+.cat-4 { --cat:var(--c4); } .cat-5 { --cat:var(--c5); } .cat-6 { --cat:var(--c6); } .cat-x { --cat:var(--muted); }
+.cat-legend { display:flex; flex-wrap:wrap; gap:4px 14px; font-size:11.5px; color:var(--ink2); margin-bottom:8px; }
+.cat-legend > span { display:inline-flex; align-items:center; gap:5px; }
+.cat-sw { display:inline-block; width:4px; height:12px; border-radius:2px; background:var(--cat); }
 .lane { border-top:1px solid var(--grid); padding-top:8px; }
 .lane-name { font-size:12px; font-weight:700; color:var(--ink); margin:0 0 6px; }
 .months { display:grid; gap:10px; align-items:start; grid-template-columns:repeat(var(--cols, 4), minmax(0,1fr)); }
@@ -1720,6 +1737,22 @@ footer { color:var(--muted); font-size:11px; margin-top:8px; }
 #v-overview:focus-visible ~ .tab-bar label[for=v-overview], #v-board:focus-visible ~ .tab-bar label[for=v-board] {
   outline:2px solid var(--s1); outline-offset:2px; }
 @media print { .tab-bar, .p-board { display:none !important; } .p-overview { display:block !important; } }
+.vw > input { position:absolute; opacity:0; pointer-events:none; }
+.vw-bar { display:inline-flex; border:1px solid var(--border); border-radius:8px; overflow:hidden; margin-bottom:10px; }
+.vw-bar label { padding:4px 12px; font-size:12px; font-weight:600; color:var(--ink2); cursor:pointer; }
+.vw-bar label + label { border-left:1px solid var(--border); }
+.vw-p { display:none; }
+#vw-r:checked ~ .vw-pr, #vw-c:checked ~ .vw-pc { display:block; }
+#vw-r:checked ~ .vw-bar label[for=vw-r], #vw-c:checked ~ .vw-bar label[for=vw-c] { background:var(--s1); color:#fff; }
+#vw-r:focus-visible ~ .vw-bar label[for=vw-r], #vw-c:focus-visible ~ .vw-bar label[for=vw-c] { outline:2px solid var(--s1); outline-offset:-2px; }
+@media print { .vw-bar { display:none; } }
+.fold > summary { list-style:none; display:flex; align-items:baseline; gap:8px; color:var(--ink); font-size:inherit; }
+.fold > summary::-webkit-details-marker { display:none; }
+.fold > summary::before { content:"▸"; color:var(--muted); font-size:11px; }
+.fold[open] > summary::before { content:"▾"; }
+.fold > summary h2 { margin:0; }
+.fold > table { margin-top:6px; }
+.board-link { cursor:pointer; color:var(--s1); text-decoration:underline; }
 .bd-cols { display:grid; grid-template-columns:repeat(3, minmax(0,1fr)); }
 .bd-heads { border-bottom:1px solid var(--grid); margin:8px 0 2px; }
 .bd-colhead { font-size:10.5px; text-transform:uppercase; letter-spacing:.4px; color:var(--ink2); font-weight:600; padding:6px 8px; }
@@ -1813,13 +1846,10 @@ def page(title, subtitle, body, footer=None):
 
 # ─── Risk and issue cards ────────────────────────────────────────────────────
 #
-# A card reads in labelled parts, as the WBS card does: the description
-# with its paragraphs kept, or as Cause / Risk / Effect when written in that
-# form; the response in a block of its own; the latest update with the earlier
-# ones folded. Parsed when rendered, so records written before read the same.
+# A card reads as the statement, the response and the latest update, the
+# earlier ones folded. Parsed when rendered, so records written before read
+# the same.
 
-RISK_FORM = re.compile(r"^\s*because of\s+(.+?)[,;]?\s+there is a risk that\s+(.+?)[,;]?\s+"
-                       r"which (?:may|will|is|are) result(?:ing)? in\s+(.+)$", re.I | re.S)
 ENTRY_LEAD = re.compile(r"(?:^|(?<=\s))(\d{4}-\d{2}-\d{2}|\d{4}-[A-Z][a-z]{2}-\d{1,2}|\d{1,2}-[A-Z][a-z]{2}(?:-\d{2,4})?)"
                         r"\s*[:–—-]\s+")
 LIST_LINE = re.compile(r"^\s*(?:[-*•]|\d+[.)])\s+")
@@ -1888,10 +1918,37 @@ def blocks_html(blocks):
     return "".join(out)
 
 
-def risks_html(risks, empty="No open risks or issues."):
+# The card is read at an executive's length: the statement as one
+# sentence, and the response as the plan's summary - its opening paragraph,
+# then a blank line, then the detail, which stays in the register. The report
+# never cuts a summary out of a plan that has none: it shows the plan whole and
+# marks it in the owner's copy, so the fix happens once, in the register. The
+# same rule is raid.py check's (TSP.2); change both together.
+SUMMARY_WORDS = 40
+STATEMENT = {"Risk": re.compile(r"because of .+ there is a risk that .+ (which )?may result in ", re.I | re.S),
+             "Issue": re.compile(r"because of .+ which is resulting in ", re.I | re.S)}
+
+
+def plan_summary(plan):
+    """(text to show, has_summary): the plan's opening paragraph when it is
+    short and more follows; the whole plan when it is short itself; else the
+    whole plan, with no summary."""
+    text = (plan or "").strip()
+    if not text:
+        return "", True
+    if len(text.split()) <= SUMMARY_WORDS:
+        return text, True
+    head = re.split(r"\n\s*\n", text, maxsplit=1)[0].strip()
+    if head != text and len(head.split()) <= SUMMARY_WORDS and not ENTRY_LEAD.match(head):
+        return head, True
+    return text, False
+
+
+def risks_html(risks, empty="No open risks or issues.", owner=False):
     if not risks:
         return '<p class="muted">%s</p>' % e(empty)
     out = []
+    mark = lambda t: '<div class="risk-mark">%s</div>' % e(t) if owner else ""
     for r in risks:
         if legacy_level(r.get("trend")) is not None:
             trend = trend_chip(legacy_level(r["trend"]))
@@ -1900,22 +1957,24 @@ def risks_html(risks, empty="No open risks or issues."):
         else:
             trend = '<span class="stale">never updated</span>'
         desc = (r.get("description") or "").strip()
-        form = RISK_FORM.match(desc) if "\n" not in desc else None
-        if form:
-            middle = "Issue" if r.get("type") == "Issue" else "Risk"
-            parts = [("Cause", e(form.group(1).rstrip(" ,;"))), (middle, e(form.group(2).rstrip(" ,;"))),
-                     ("Effect", e(form.group(3)))]
-        else:
-            parts = [("What", blocks_html(text_parts(desc)))] if desc else []
+        parts, statement = [], ""
+        if desc:
+            shape = STATEMENT.get(r.get("type"))
+            statement = ('<div class="risk-desc">%s%s</div>' % (blocks_html(text_parts(desc)), mark(
+                "Not in the %s statement's shape (Because of …): rewrite it in %s" % ((r.get("type") or "").lower(), r["ref"]))
+                if shape and not shape.search(desc) else ""))
         if r.get("plan"):
-            parts.append(("Response", blocks_html(text_parts(r["plan"]))))
+            shown, summary = plan_summary(r["plan"])
+            parts.append(("Response", blocks_html(text_parts(shown))
+                          + ("" if summary else mark("No summary yet: open the plan in %s with one or two lines, "
+                                                     "then a blank line, then the detail" % r["ref"]))))
         if r.get("updates"):
             parts.append(("Latest", entries_html(r["updates"])))
         dl = "".join('<dt>%s</dt><dd>%s</dd>' % (k, v) for k, v in parts)
         out.append('<div class="risk"><div class="risk-head"><span class="risk-ref">%s</span>'
-                   '<span class="risk-title">%s</span>%s</div><dl class="risk-parts">%s</dl>'
+                   '<span class="risk-title">%s</span>%s</div>%s%s'
                    '<div class="small" style="margin-top:4px">%s · DRI %s · priority %s%%%s</div></div>'
-                   % (e(r["ref"]), e(r["detail"]), trend, dl, e(r["scope"]), e(r.get("dri") or "-"),
+                   % (e(r["ref"]), e(r["detail"]), trend, statement, ('<dl class="risk-parts">%s</dl>' % dl) if dl else "", e(r["scope"]), e(r.get("dri") or "-"),
                       r["priority"], (" · %s" % e(r["moscow"])) if r.get("moscow") else ""))
     return "".join(out)
 
@@ -1928,21 +1987,56 @@ def roadmap_html(ms, with_scope=False, compact=False, ids=True, order=None):
     scopes = list(dict.fromkeys(it["scope"] for it in every if it.get("scope")))
     # In the order the report lists its projects, where it gives one.
     scopes.sort(key=lambda s: (order or []).index(s) if s in (order or []) else len(order or []))
+    cats = ms.get("categories") or []
+    cats_of = lambda s: (cats.get(s) or []) if isinstance(cats, dict) else cats
     if not (with_scope and len(scopes) > 1):
-        return month_grid(ms, with_scope, compact, ids, bool(ms["unscheduled"]))
+        return month_grid(ms, with_scope, compact, ids, bool(ms["unscheduled"]),
+                          cats_of(scopes[0]) if scopes else (cats if isinstance(cats, list) else []))
     pick = lambda items, s: [it for it in items or [] if it.get("scope") == s]
     lanes = "".join(
         '<div class="lane"><h3 class="lane-name">%s</h3>%s</div>' % (e(s), month_grid(
             {"months": [dict(c, items=pick(c["items"], s)) for c in ms["months"]],
              "unscheduled": pick(ms["unscheduled"], s), "earlier": pick(ms.get("earlier"), s),
-             "later": pick(ms.get("later"), s)}, False, compact, ids, bool(ms["unscheduled"])))
+             "later": pick(ms.get("later"), s)}, False, compact, ids, bool(ms["unscheduled"]), cats_of(s)))
         for s in scopes)
     return '<div class="lanes">%s</div>' % lanes
 
 
-def month_grid(ms, with_scope, compact, ids, unscheduled):
-    """One set of month columns; the edge columns hold the folds."""
+CATEGORY_COLOURS = 6      # --c1..--c6, validated for colour-blind separation between neighbours
+
+
+def category_order(categories, items):
+    """The project's categories in its own order, then any other value found."""
+    order = list(categories or [])
+    return order + sorted({it["category"] for it in items if it.get("category") and it["category"] not in order})
+
+
+def category_class(order, cat):
+    """A category's colour follows the category, by its place in the project's
+    list; past the sixth, grey, never a reused colour."""
+    if not cat or cat not in order:
+        return ""
+    k = order.index(cat) + 1
+    return "cat-%d" % k if k <= CATEGORY_COLOURS else "cat-x"
+
+
+def category_legend(order, used):
+    keys = [c for c in order if c in used]
+    if not keys:
+        return ""
+    return '<div class="cat-legend">%s</div>' % "".join(
+        '<span><span class="cat-sw %s"></span>%s</span>' % (category_class(order, c), e(c)) for c in keys)
+
+
+def month_grid(ms, with_scope, compact, ids, unscheduled, categories=()):
+    """One set of month columns; the edge columns hold the folds. A card's
+    category is a colour stripe on its edge, named on hover and in a legend
+    above the months; within a month, cards sit by category so a colour's
+    cards are together. The calendar is the view that groups."""
     cols = ms["months"] + ([{"label": "Unscheduled", "current": False, "items": ms["unscheduled"]}] if unscheduled else [])
+    shown = [it for c in cols for it in c["items"]]
+    order = category_order(categories, shown)
+    rank = lambda it: order.index(it["category"]) if it.get("category") in order else len(order)
 
     def ref(it):
         """The scope and the row ID; an outside reader gets the scope alone.
@@ -1962,7 +2056,9 @@ def month_grid(ms, with_scope, compact, ids, unscheduled):
                 (status_chip("amber", "late") if it["late"] else status_chip("green", "on plan")) \
                 if (it["plan"] or it["baseline"]) else status_chip(None, "no date")
             when = "baseline %s · plan %s" % (it["baseline"] or "-", it["plan"] or "-")
-        return '<div class="ms">%s <strong>%s</strong> %s%s%s</div>' % (
+        cls = category_class(order, it.get("category"))
+        return '<div class="ms%s"%s>%s <strong>%s</strong> %s%s%s</div>' % (
+            (" " + cls) if cls else "", (' title="%s"' % e(it["category"])) if cls else "",
             chip, ref(it), e(it["title"]),
             ('<div class="cue">%s</div>' % e(it["cue"])) if it.get("cue") else "",
             "" if compact else '<div class="small">%s</div>' % e(when))
@@ -1984,7 +2080,7 @@ def month_grid(ms, with_scope, compact, ids, unscheduled):
     last = len(ms["months"]) - 1
     mcols = []
     for n, c in enumerate(cols):
-        items = "".join(card(it) for it in c["items"]) or (
+        items = "".join(card(it) for it in sorted(c["items"], key=rank)) or (
             "" if (n == 0 and before) or (n == last and after) else '<p class="muted small">Nothing due</p>')
         if n == 0:
             items += before
@@ -1993,7 +2089,7 @@ def month_grid(ms, with_scope, compact, ids, unscheduled):
         mcols.append('<div class="month%s"><h3>%s%s</h3>%s</div>'
                      % (" current" if c.get("current") else "", e(c["label"]), " · now" if c.get("current") else "", items))
     # The column count is a variable, not the grid itself, so the phone rule can stack them.
-    return '<div class="months" style="--cols:%d">%s</div>' % (len(mcols), "".join(mcols))
+    return category_legend(order, {it.get("category") for it in shown}) +         '<div class="months" style="--cols:%d">%s</div>' % (len(mcols), "".join(mcols))
 
 
 ROADMAP_INFO = ("Open key deliverables are placed by their planned end, else their baseline; delivered ones by the date "
@@ -2090,8 +2186,11 @@ def calendar_html(cal, as_of, ids=True, order=None):
     today = pos(as_of.isoformat())
     grid = "".join('<span class="cal-g" style="left:%.2f%%"></span>' % c["pct"] for c in cols[1:])
     grid += '<span class="cal-today" style="left:%.2f%%" title="Today, %s"></span>' % (today, as_of.isoformat())
-    head = "".join('<span class="cal-col%s" style="left:%.2f%%;width:%.2f%%">%s</span>'
-                   % (" near" if c["near"] else "", c["pct"], c["wpct"], e(c["label"])) for c in cols)
+    # A narrow column gets the short year ('27) so its label is not cut off;
+    # the full label is on hover either way.
+    short = lambda c: re.sub(r" 20(\d\d)$", r" '\1", c["label"]) if c["wpct"] < 8 else c["label"]
+    head = "".join('<span class="cal-col%s" style="left:%.2f%%;width:%.2f%%" title="%s">%s</span>'
+                   % (" near" if c["near"] else "", c["pct"], c["wpct"], e(c["label"]), e(short(c))) for c in cols)
     out = ['<div class="cal"><div class="cal-row cal-head"><div class="cal-lab"></div><div class="cal-track">%s</div></div>' % head]
     many = len(projects) > 1
 
@@ -2119,15 +2218,16 @@ def calendar_html(cal, as_of, ids=True, order=None):
                    e("◆ %s%s · %s%s" % ("%s " % m["id"] if ids else "", m["title"], m["text"],
                                         " · reached" if m["reached"] else " · late" if m["late"] else "")))
                 for m in p["milestones"])))
-        cats = list(p.get("categories") or [])
-        cats += sorted({r["category"] for r in p["rows"] if r.get("category") and r["category"] not in cats})
+        cats = category_order(p.get("categories"), p["rows"])
         named = any(r.get("category") for r in p["rows"])
         for cat in cats + [None]:
             mine = [r for r in p["rows"] if (r.get("category") or None) == cat]
             if not mine:
                 continue
             if named:
-                out.append('<div class="cal-cat">%s</div>' % e(cat or "Other"))
+                # The same colour as the roadmap's stripe, so the views read together.
+                sw = category_class(cats, cat)
+                out.append('<div class="cal-cat">%s%s</div>' % ('<span class="cat-sw %s"></span> ' % sw if sw else "", e(cat or "Other")))
             for r in sorted(mine, key=lambda r: (r.get("start") or r["end"], r["end"])):
                 label = ("#%s " % r["id"] if ids else "") + r["title"]
                 out.append(row(label, bar(r)))
@@ -2135,14 +2235,26 @@ def calendar_html(cal, as_of, ids=True, order=None):
     return "".join(out) + undated_html(undated, ids, many)
 
 
-def calendar_card(rec, show, ids=True, order=None):
-    """The calendar section, when the record has one and its reader is shown it."""
-    if show == "roadmap" or not rec.get("calendar"):
-        return ""
-    head = "Calendar · in focus" if rec.get("focused") else "Calendar"
-    as_of = date(*map(int, rec["as_of"][:10].split("-")))
-    return '<section class="card"><h2>%s%s</h2>%s</section>' % (
-        head, info_tip(e(CALENDAR_INFO)), calendar_html(rec["calendar"], as_of, ids=ids, order=order))
+def views_html(rec, roadmap, ids=True, order=None, foot=""):
+    """The roadmap, the calendar, or - with `both` - one card switching between
+    them, opening on the roadmap, so the same work is never told twice on a
+    page. No script: radio inputs, as the page's tabs. `foot` goes
+    under whichever view is shown."""
+    show = rec.get("show") or "roadmap"
+    rhead, rinfo = ("Roadmap · in focus", FOCUS_INFO) if rec.get("focused") else ("Roadmap", ROADMAP_INFO)
+    road = '<h2>%s%s</h2>%s' % (rhead, info_tip(e(rinfo)), roadmap)
+    cal = ""
+    if show != "roadmap" and rec.get("calendar"):
+        as_of = date(*map(int, rec["as_of"][:10].split("-")))
+        cal = '<h2>%s%s</h2>%s' % ("Calendar · in focus" if rec.get("focused") else "Calendar", info_tip(e(CALENDAR_INFO)),
+                                   calendar_html(rec["calendar"], as_of, ids=ids, order=order))
+    if not cal:
+        return '<section class="card">%s%s</section>' % (road, foot)
+    if show == "calendar":
+        return '<section class="card">%s%s</section>' % (cal, foot)
+    return ('<section class="card vw"><input type="radio" name="vw" id="vw-r" checked><input type="radio" name="vw" id="vw-c">'
+            '<div class="vw-bar" role="tablist"><label for="vw-r">Roadmap</label><label for="vw-c">Calendar</label></div>'
+            '<div class="vw-p vw-pr">%s</div><div class="vw-p vw-pc">%s</div>%s</section>' % (road, cal, foot))
 
 
 def undated_html(undated, ids, many):
@@ -2230,6 +2342,7 @@ def scoped_map(wbs, as_of, focus=None):
             it["scope"] = wbs.scope
     for it in mm["unscheduled"] + mm["earlier"] + mm.get("later", []):
         it["scope"] = wbs.scope
+    mm["categories"] = {wbs.scope: mm.get("categories") or []}
     return mm
 
 
@@ -2243,11 +2356,12 @@ def merge_maps(maps):
         roadmap["unscheduled"] += mm["unscheduled"]
         roadmap["earlier"] += mm["earlier"]
         roadmap["later"] = roadmap.get("later", []) + mm.get("later", [])
+        roadmap["categories"] = dict(roadmap.get("categories") or {}, **(mm.get("categories") or {}))
     roadmap.get("later", []).sort(key=lambda d: d.get("due_sort", ""))
     return roadmap
 
 
-# ─── The calendar view ────────────────────────────────────────────────────
+# ─── The calendar view ────────────────────────────────────────
 #
 # The same rows as the roadmap, drawn as bars from start to end and grouped by
 # project, then by category. The record keeps each row's dates; the page works
@@ -2540,14 +2654,10 @@ def render_status(rec):
              % ('<div class="card">%s</div>' % left if left else "",
                 lst(rec["decisions"], "No change request is waiting for a decision."), help_html))
     # A communication given a focus tells it, under its own heading.
-    head, info = (("Roadmap · in focus", FOCUS_INFO) if rec.get("focused") else ("Roadmap", ROADMAP_INFO))
-    show = rec.get("show") or "roadmap"
-    milestones = (('<section class="card"><h2>%s%s</h2>%s</section>' % (head, info_tip(e(info)), roadmap_html(rec["milestones"], ids=not external))
-                   if show != "calendar" else "")
-                  + calendar_card(rec, show, ids=not external)
+    milestones = (views_html(rec, roadmap_html(rec["milestones"], ids=not external), ids=not external)
                   + journeys_html(rec.get("journeys"), ids=not external))
     risks = '<section class="card"><h2>Top risks and issues</h2>%s</section>' % risks_html(
-        rec["risks"], "No risks or issues shared." if external else "No open risks or issues.")
+        rec["risks"], "No risks or issues shared." if external else "No open risks or issues.", owner=not external)
     board = rec.get("board")
     fresh = (" · the WBS as of the team board's last consolidation, %s" % e(board["consolidated"])
              if board and board.get("consolidated") else
@@ -2651,11 +2761,20 @@ def render_update(rec):
                    for c in shown)
     if rest:
         rows += "<tr><td colspan=4 class='small'>and %d more (%gh)</td></tr>" % (len(rest), sum(c["hours"] or 0 for c in rest))
-    this_html = ('<section class="card"><h2>This sprint · %s</h2>%s%s<h2 style="margin-top:12px">Committed</h2>'
-                 '<table><thead><tr><th>Item</th><th>Effort</th><th>Area</th><th>Goal</th></tr></thead><tbody>%s</tbody></table></section>'
+    # Folded: the goals say what the sprint is for; the list is there for whoever
+    # asks, and the owner's copy has every card on the board tab.
+    total = sum(c["hours"] or 0 for c in items)
+    board_link = ('<div class="small" style="margin-top:4px">Every committed card, by project and deliverable: '
+                  '<label for="v-board" class="board-link">the Sprint board</label></div>'
+                  if rec.get("board") and rec.get("audience") != "external" else "")
+    committed_html = ('<details class="fold" style="margin-top:12px"><summary><h2>Committed</h2>'
+                      '<span class="small">%d item%s · %gh</span></summary>'
+                      '<table><thead><tr><th>Item</th><th>Effort</th><th>Area</th><th>Goal</th></tr></thead><tbody>%s</tbody></table>'
+                      '</details>%s' % (len(items), "" if len(items) == 1 else "s", round(total, 2), rows, board_link)
+                      if items else '<h2 style="margin-top:12px">Committed</h2><p class="muted">Nothing committed.</p>')
+    this_html = ('<section class="card"><h2>This sprint · %s</h2>%s%s%s</section>'
                  % (e(this["sprint"]), this_stats,
-                    "".join(goal_card(g, False) for g in tg) or '<p class="muted">No goals set.</p>',
-                    rows or "<tr><td colspan=4 class='muted'>Nothing committed.</td></tr>"))
+                    "".join(goal_card(g, False) for g in tg) or '<p class="muted">No goals set.</p>', committed_html))
 
     projects = ""
     if rec.get("projects"):
@@ -2668,18 +2787,15 @@ def render_update(rec):
     # A communication given a focus tells it, with its journeys; the owner's copy
     # says what each communication tells.
     external = rec.get("audience") == "external"
-    head, info = ("Roadmap · in focus", FOCUS_INFO) if rec.get("focused") else ("Roadmap", ROADMAP_INFO)
     many = len(rec["projects_spanned"]) > 1
     told = "" if external or rec.get("focused") else "".join(
         '<div class="small" style="margin-top:6px">%s %s tells %s · set %s - still the story? (stk.py focus --id %s)%s</div>'
         % (e(cid), e(v.get("what") or ""), e(", ".join(str(x) for x in v.get("items") or [])), e(v.get("set_on") or "-"),
            e(cid.split(" ")[0]), e(" · not found: %s" % ", ".join(v["unknown"])) if v.get("unknown") else "")
         for cid, v in (rec.get("told") or {}).items())
-    show = rec.get("show") or "roadmap"
-    roadmap = (('<section class="card"><h2>%s%s</h2>%s%s</section>' % (head, info_tip(e(info)), roadmap_html(
-        rec["roadmap"], with_scope=many, compact=True, ids=not external, order=rec["projects_spanned"]), told)
-                if show != "calendar" else "")
-               + calendar_card(rec, show, ids=not external, order=rec["projects_spanned"])
+    roadmap = (views_html(rec, roadmap_html(rec["roadmap"], with_scope=many, compact=True, ids=not external,
+                                            order=rec["projects_spanned"]),
+                          ids=not external, order=rec["projects_spanned"], foot=told)
                + journeys_html([dict(j, title=("%s · %s" % (j["scope"], j["title"])) if many and j.get("scope") else j["title"])
                                 for j in rec.get("journeys") or []], ids=not external))
 
@@ -2709,8 +2825,8 @@ def render_update(rec):
     af_rows = "".join('<div class="hbar"><span>%s</span><div class="track"><div class="fill" style="width:%d%%" title="%s: %gh"></div></div><span class="v">%gh</span></div>'
                       % (e(k), round(100 * v / top) if top else 0, e(k), v, v) for k, v in sorted(af.items(), key=lambda kv: -kv[1]))
     risks_effort = ('<section class="card"><h2>Top risks and issues</h2>%s<h2 style="margin-top:14px">This sprint\'s hours by area</h2>%s</section>'
-                    % (risks_html(rec["risks"], "No risks or issues shared." if rec.get("audience") == "external"
-                                  else "No open risks or issues."),
+                    % (risks_html(rec["risks"], "No risks or issues shared." if external else "No open risks or issues.",
+                                  owner=not external),
                        af_rows or '<p class="muted">The record has no Area column.</p>'))
     sub = "%s → %s · last sprint %s · %s%s" % (e(rec["period"]["start"]), e(rec["period"]["end"]), e(last["sprint"]),
                                                e(", ".join(rec["projects_spanned"])),

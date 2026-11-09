@@ -821,9 +821,19 @@ def test_milestones(root, scratch):
             "description": "Because of a public repo, there is a risk that names return, which may result in a leak.",
             "plan": "Scan before every push.\n- the hook blocks it", "updates": [{"on": "2026-10-12", "t": "Tracked."}]}
     card = report.risks_html([risk])
-    check("report: a risk card reads in labelled parts",
-          "<dt>Cause</dt>" in card and "<dt>Response</dt>" in card and "<li>the hook blocks it</li>" in card
-          and "<dt>Latest</dt>" in card, card)
+    check("report: a risk card shows the statement as one sentence, the response and the latest update",
+          '<div class="risk-desc"><p><strong>Because of</strong> a public repo' in card and "<dt>Cause</dt>" not in card
+          and "<dt>Response</dt>" in card and "<li>the hook blocks it</li>" in card and "<dt>Latest</dt>" in card, card)
+    detail = " ".join(["The detail goes on"] * 15) + "."
+    card = report.risks_html([dict(risk, plan="Scan every push; the hook blocks a leak.\n\n" + detail)], owner=True)
+    check("report: a long plan with a summary paragraph shows the summary only",
+          "the hook blocks a leak." in card and "The detail goes on" not in card and "risk-mark" not in card, card)
+    whole = dict(risk, plan="Scan every push. " + detail)
+    card = report.risks_html([whole], owner=True)
+    check("report: a plan with no summary is shown whole, marked in the owner's copy only",
+          detail in card and "No summary yet" in card and "risk-mark" not in report.risks_html([whole]), card)
+    check("report: a statement out of its shape is marked in the owner's copy",
+          "Not in the risk statement" in report.risks_html([dict(risk, description="Ten are overdue.")], owner=True))
     check("report: the external copy shows no update log",
           "updates" not in report.external_copy({"kind": "status-report", "risks": [dict(risk, sharable="Y")]})["risks"][0])
 
@@ -1881,12 +1891,20 @@ def test_categories_and_calendar(root, scratch):
     check("calendar: else from the first sprint the work is in; else a point at its end",
           rows.get(4, {}).get("start_text") == "sprint S2" and rows.get(6, {}).get("start") is None, str(cal["rows"]))
     check("calendar: what has no date is listed", [u["id"] for u in cal["undated"]] == [7], str(cal["undated"]))
+    road = report.roadmap_html(report.milestone_map(report.Wbs(reg), as_of))
+    check("roadmap: a card's category is a colour stripe by its place in the project's list, named on hover",
+          '<div class="ms cat-2" title="Reporting">' in road and "ms-tag" not in road, road[-600:])
+    check("roadmap: a legend names each colour shown; past the sixth category, grey",
+          '<span class="cat-sw cat-2"></span>Reporting' in road
+          and report.category_class(["a", "b", "c", "d", "e", "f", "g"], "g") == "cat-x")
+    check("calendar: its category headings carry the same colour",
+          '<span class="cat-sw cat-1"></span> Platform' in report.calendar_html({"projects": [cal]}, as_of))
     labels = [c["label"] for c in report.cal_scale("2025-03-01", "2028-06-30", as_of)[0]]
     check("calendar: months near today, quarters within a year, years beyond",
           "Oct 2026" in labels and "Q2 2027" in labels and "Jan-Jun 2028" in labels, str(labels))
     page = report.calendar_html({"projects": [cal]}, as_of)
     check("calendar: grouped by the project's categories in its order, the rest as Other",
-          re.findall(r'<div class="cal-cat">([^<]*)</div>', page) == ["Platform", "Reporting", "Other"]
+          re.findall(r'<div class="cal-cat">(?:<span class="cat-sw[^"]*"></span> )?([^<]*)</div>', page) == ["Platform", "Reporting", "Other"]
           and "cal-today" in page and "Not yet dated" in page)
     check("calendar: the shared copy names no row ID",
           "#1 " not in report.calendar_html({"projects": [cal]}, as_of, ids=False))
@@ -2140,6 +2158,9 @@ def test_reporting(root, scratch):
           len(lanes) == 1 and lanes[0]["id"] == 1 and len(lanes[0]["cards"]) == 2, str(lanes)[:300])
     page = io.open(update[:-5] + ".html", encoding="utf-8").read() if os.path.exists(update) else ""
     check("the board is on its own tab", 'id="v-board"' in page and "Sprint board" in page)
+    check("Committed is folded with its count and hours, linking the board",
+          '<details class="fold"' in page and "<summary><h2>Committed</h2>" in page
+          and '<label for="v-board" class="board-link">' in page)
     ok, _ = run([report, "confirm", update, "--summary", "Smoke summary."], work)
     ok, _ = run([report, "sprint", "--sprint", "S26.Q4.1", "--records", records,
                  "--project", project, "--as-of", "2026-10-15"], work)
@@ -2256,6 +2277,8 @@ def test_reporting(root, scratch):
     ok, out = run([report, "export", archived, "--view", "both", "--audience", "owner"], work)
     html = io.open(archived[:-5] + ".html", encoding="utf-8").read() if ok else ""
     check("export without --comm takes --view", ok and "<h2>Calendar" in html and "<h2>Roadmap" in html, out[-300:])
+    check("with both, one card switches between the roadmap and the calendar, opening on the roadmap",
+          html.count('class="card vw"') == 1 and 'id="vw-r" checked' in html, out[-300:])
 
     ok, out = run([report, "charter", project, "--as-of", "2026-10-20"], work)
     charter = os.path.join(project, "Reports", "Charter", "2026-10-20 Charter.json")
@@ -2958,6 +2981,17 @@ def test_raid_lessons(root, scratch):
     ok, out = run_raw([raid, "add", reg, "Half a lesson", "--type", "Lesson", "--learned", "something",
                        "--by", "Smoke"], work)
     check("raid: a Lesson missing a slot is refused, naming it", not ok and "--next-time" in out, out)
+    detail = " ".join(["the detail goes on"] * 12) + "."
+    run_raw([raid, "add", reg, "Long plan", "--type", "Risk", "--because-of", "a", "--risk-that", "b",
+             "--may-result-in", "c", "--action-plan", "Scan every push. " + detail, "--by", "Smoke"], work)
+    rid = max(e["RAID.ID"] for e in load(reg)["entries"])
+    ok, out = run_raw([raid, "check", reg], work)
+    check("raid: check warns on an open risk whose long plan has no summary",
+          "R.%s Action Plan has no summary" % rid in out, out)
+    run_raw([raid, "update", reg, "--id", str(rid), "--set",
+             "Action Plan=Scan every push; the hook blocks a leak.\n\n" + detail, "-m", "summary", "--by", "Smoke"], work)
+    ok, out = run_raw([raid, "check", reg], work)
+    check("raid: a plan that opens with a short paragraph passes", "R.%s Action Plan has no summary" % rid not in out, out)
     ok, out = run_raw([raid, "add", reg, "A risk", "--type", "Risk", "--description",
                        "Because of a, there is a risk that b, which may result in c.",
                        "--reusable", "Y", "--by", "Smoke"], work)

@@ -87,6 +87,8 @@ Two rules that make the shapes work:
 
 `raid.py add` builds the sentence from its slots, so use it rather than writing the Description by hand. `raid.py check` reports entries whose Description does not match its type's shape, as a warning: it is a drafting aid, not a gate, and a legitimately odd entry can stay odd.
 
+**An open Risk's or Issue's `Action Plan` opens with its summary**: one or two lines (at most 40 words) saying what is being done about it, then a blank line, then the detail. Reports show the summary alone, at an executive's length (the reporting tool), and the detail stays here for whoever wants it. A plan that short in full is its own summary. Write the summary as the response, not as its first step: *Scan every push; the hook blocks a leak*, not *Step 1: install the hook*. `raid.py check` warns on an open Risk or Issue whose plan has none; a report shows such a plan whole and marks it in the owner's copy.
+
 ## The Action Log
 
 `Action Log` is a **list of dated, attributed entries**, not free text — it is what makes a register readable months later, when what changed matters less than why.

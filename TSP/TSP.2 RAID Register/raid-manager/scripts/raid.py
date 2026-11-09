@@ -86,6 +86,21 @@ SHAPES = {
     "Lesson":   re.compile(u"^we learned that .+ so next time ", re.I | re.S),
 }
 
+# An open Risk's or Issue's Action Plan opens with its summary: a paragraph of
+# at most SUMMARY_WORDS words, then a blank line, then the detail. Reports show
+# the summary alone; a plan that short in full is its own
+# summary. The same rule is report.py's plan_summary (TSP.10); change both.
+SUMMARY_WORDS = 40
+
+
+def plan_has_summary(plan):
+    text = (plan or "").strip()
+    if not text or len(text.split()) <= SUMMARY_WORDS:
+        return True
+    head = re.split(r"\n\s*\n", text, maxsplit=1)[0].strip()
+    return head != text and len(head.split()) <= SUMMARY_WORDS
+
+
 # Fields bound to one of the register's vocabularies, by vocabulary name.
 VOCAB_FIELDS = {"Type": "type", "Status": "status", "Outcome": "outcome",
                 "Trend": "trend", "Sharable": "sharable", "Reusable": "reusable"}
@@ -256,6 +271,11 @@ def run_checks(data):
         if shape and desc and not shape.search(desc):
             warnings.append("R.%s Description does not follow the %s shape: %s"
                             % (rid, typ, template_hint(typ)))
+        if (typ in ("Risk", "Issue") and status != "Closed"
+                and not plan_has_summary(R.clean(row.get("Action Plan")))):
+            warnings.append("R.%s Action Plan has no summary: open it with one or two "
+                            "lines (at most %d words), then a blank line, then the "
+                            "detail - reports show the summary alone" % (rid, SUMMARY_WORDS))
         if status == "Closed" and not R.clean(row.get("Closed On")):
             warnings.append("R.%s is Closed with no Closed On" % rid)
         if typ == "Risk" and not (row.get("Probability of Occurrence (1-5)")
