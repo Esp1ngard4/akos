@@ -1,6 +1,6 @@
 ---
 name: td-author
-description: Authors and audits Tool Definition (TD) documents and the SKILL.md paired with them — keeps the governance and reasoning (TD) separate from the operating instructions (SKILL.md), and enforces the document structure and version-history discipline. Use whenever a new tool is being created, a TD is being written or updated, a skill is being renamed or repackaged, an old tool version is being archived, or someone asks to review a tool's documentation for drift. Also use proactively on noticing a SKILL.md accumulating dated narration or changelog-style history, or a TD whose body has started describing what changed rather than how the tool works — that content belongs in the version history, and catching it early is this skill's job.
+description: Authors and audits Tool Definition (TD) documents and the SKILL.md paired with them — keeps the governance and reasoning (TD) separate from the operating instructions (SKILL.md), and enforces the document structure and version-history discipline. Use whenever a new tool is being created, any TD or SKILL.md is being written or changed (even a one-line fix to a rule), a skill is being renamed or repackaged, an old tool version is being archived, or someone asks to review a tool's documentation for drift. Also use before writing a rule into a tool's documents, to check whether another tool already states it, and proactively on noticing a SKILL.md accumulating dated narration or changelog-style history, or a TD whose body has started describing what changed rather than how the tool works — that content belongs in the version history, and catching it early is this skill's job.
 ---
 
 # Tool Definition Author
@@ -47,6 +47,10 @@ cross because the TD *is* where history belongs — just not anywhere in it.
   migrated — belongs only in the version history table. *"This document replaces
   the 2020 one and merges in the tool that had been running separately."*
 
+- **Decision references** — *"per decision D.2"*, *"decided at the March
+  retro"* — say how a rule came to be. The rule stands without them, so they go
+  in the version entry that introduced it, never in a SKILL.md or a TD body.
+
 **The test:** would the sentence still be true if the previous version had never
 existed? If yes it is rationale and stays. If it only makes sense by reference
 to what came before, it is history and moves to the table.
@@ -56,6 +60,20 @@ documents, when the migration narrative is still front of mind. Before declaring
 a TD done, sweep the body for `replaces`, `previously`, `used to`, `earlier`,
 `no longer` and bare years. Each hit is either a genuine open item, a provenance
 note, or a line that belongs in the version history.
+
+## A rule lives in one place
+
+Each rule is written in one tool's documents: the tool where the thing it
+governs is done (estimates in `wbs-manager`, the Execution-folder layout in
+`work-manager`). Every other tool that depends on it points there by name and
+keeps only what is its own: its thresholds, its scale, what it does with the
+rule. A rule restated in two places drifts, and the copy a reader happens to
+load is the one they follow.
+
+Before writing a rule into a SKILL.md or a TD, search the other skills and TDs
+for it. If another tool already states it, point there. If several restate it,
+choose the owner and replace the copies with pointers, as a scoped piece of
+work of its own.
 
 ## TD structure
 
@@ -118,6 +136,9 @@ structural edit anyway.
 3. Sweep SKILL.md for narration describing *this specific change* rather than
    the durable rule it produced. Move it to the TD.
 4. Sweep the TD body with the grep list above.
+5. If the change states a rule, search the other skills and TDs for it (see
+   "A rule lives in one place") and point their copies to the owner rather
+   than editing each.
 
 ### Auditing a pair
 

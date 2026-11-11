@@ -93,6 +93,10 @@ A row says four independent things, and keeping them apart is what lets delivera
 
 **No level is defined by duration.** Size lives in `Estimated Effort (h)`, which states it better than a level name ever could — and once tooling compresses a week of work into an afternoon, any definition resting on "fits in a sprint" stops discriminating anything.
 
+### Estimating
+
+**Every estimate is the effort without AI**: the hours the work would take done by hand by an experienced person. AI is the accelerator on top and is never folded into an estimate. This holds for a parent's own estimate when it is created, for its children's at the breakdown, and for work an agent will do. So the 100% rule compares like with like, and delivering several times the estimate is the accelerator showing, not a wrong estimate.
+
 | Type | Test | Names a |
 |---|---|---|
 | **Deliverable** | A verifiable product, result or capability that persists after the project | noun |
@@ -122,7 +126,7 @@ The noun/verb column is the quickest test in practice: deliverables and features
 | Description | No | What needs to be done |
 | Acceptance Criteria | No | How completion is verified |
 | Owner | No | Person responsible |
-| Estimated Effort (h) | No | Hours estimate |
+| Estimated Effort (h) | No | Hours estimate (see "Estimating" above) |
 | Category | No | The project's own grouping of its work, from the register's list (`wbs.py categories`; free text without one). Set it on the deliverables: a row without one inherits its nearest categorised ancestor's. See operation 4e |
 | Status | Yes | Portfolio Backlog / Funnel / Not Started / Implementing / Done / Cancelled |
 | Priority | No | Must / Should / Could / Won't (MoSCoW) |

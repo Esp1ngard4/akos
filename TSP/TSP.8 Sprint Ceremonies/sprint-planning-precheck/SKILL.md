@@ -64,7 +64,7 @@ The decision is recorded with `wbs.py closeout`, as the close-out step says; thi
   - **Between minimum and target:** enough to plan; planning will prioritise and cut.
   - **Above the target:** healthy, and planning will have real cuts to make.
 
-  The thresholds are on the no-AI baseline. A sprint that delivers well past its refined hours is expected; do not suggest re-basing them.
+  The thresholds are in hours without AI, like every estimate (`wbs-manager`, *Estimating*). A sprint that delivers well past its refined hours is expected; do not suggest re-basing them.
 - **Estimation gaps.** `Horizon Next` rows with no `Estimated Effort (h)`. If there are more than a couple, recommend sizing them before planning.
 - **Refinement gaps**, computed rather than eyeballed:
 

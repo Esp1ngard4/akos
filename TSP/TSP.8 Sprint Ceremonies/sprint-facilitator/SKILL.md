@@ -44,7 +44,7 @@ Edit these for your team. They are written here once, not recalculated each spri
 | Controls per sprint | **3** | Due control activities committed at planning, when a TSP register is in use |
 | Effort sizes | 0.5, 1, 2, 3, 5, 8 h | Suggested buckets for `Estimated Effort (h)` |
 
-**Estimates use the no-AI baseline.** Size work as if agent support were not there. The agent is the accelerator on top and is not folded into the number. Because the baseline stays fixed, the thresholds do not drift either. Delivering several times the estimate is the accelerator showing up, not an estimating error.
+**Estimates are without AI**, as every estimate is (`wbs-manager`, *Estimating*). Because they stay fixed, the thresholds do not drift either. Delivering several times the estimate is the accelerator showing up, not an estimating error.
 
 ## Which ceremony, and is it due
 
@@ -103,7 +103,7 @@ Grooming produces enough refined work to fill a sprint. Choosing among it is pla
    ```
 
    Read the output against the ready rule. A missing or thin description, acceptance criterion or estimate is a gap. A missing action plan or spec is solution space, so it is not a gap. An open RAID item against a candidate is context, not a blocker.
-6. **Estimate as you refine**, not in a batch at the end, on the no-AI baseline. If the user is unsure, mark it *needs sizing* rather than forcing a number. `Description`, `Acceptance Criteria` and `Estimated Effort (h)` have no `wbs.py` flag; they are plain field edits (`wbs-manager`, *Critical Design Rules*).
+6. **Estimate as you refine**, not in a batch at the end, without AI. If the user is unsure, mark it *needs sizing* rather than forcing a number. `Description`, `Acceptance Criteria` and `Estimated Effort (h)` have no `wbs.py` flag; they are plain field edits (`wbs-manager`, *Critical Design Rules*).
 7. **Set `Horizon`** the moment a row is ready: `Next` for the coming sprint, `Future` for the one after. Anything further out gets its `Planned End` and no Horizon. A horizon is a claim about the next four weeks.
 8. **Close against the draft with two figures**, written into the draft's footer line:
    - **Completion**: refined ÷ listed.
@@ -165,7 +165,7 @@ On the next sprint's first day. The close-out and the retro ran the day before.
 
 0. **Check the last sprint's goals were answered.** If the previous record's review left `Achieved` empty, answer it now before setting new goals beside it.
 1. **Gather the candidates**: rows with `Horizon` `Next`, the rows the close-out sent to this sprint, carried or landed (`wbs.py closeouts --target <sprint ID>`, with each one's why), and the due controls (step 2b). Parked and dropped rows are not candidates; a parked row comes back only through grooming. A row still undecided in the closed sprint means the close-out did not decide it: decide it now (close-out step 4) before it is counted.
-2. **Build the capacity table**, one row per candidate: its `Estimated Effort (h)` and its register. Skip a child whose parent is also in the set, because the parent's estimate covers it. Size anything with no estimate now. Sum it against the hours the user says are available and record both as they are. Going over capacity can be a deliberate stretch on the no-AI baseline; say so in the record when it is. **This table becomes the record's committed items**, written once.
+2. **Build the capacity table**, one row per candidate: its `Estimated Effort (h)` and its register. Skip a child whose parent is also in the set, because the parent's estimate covers it. Size anything with no estimate now. Sum it against the hours the user says are available and record both as they are. Going over capacity can be a deliberate stretch, since estimates are without AI; say so in the record when it is. **This table becomes the record's committed items**, written once.
    - 2a. **Key Deliverables**: take each finding from the precheck's `wbs.py deliverables` to a decision: commit something under it, `rebaseline` it with a reason, or accept the gap and say so. If the precheck did not run, run it now.
    - 2b. **Controls**, if a TSP register is in use: show `tsp.py due` and ask which to commit. The default is three, but the user decides, and retiring dead ones (`tsp.py retire`) is a legitimate answer. A committed control goes into the committed-items table as `control <ID>`. When it is done, it is recorded with `tsp.py done`.
    - 2c. **A `Planned End` already passed on a candidate is a decision, not clean-up**: re-plan it with a `--reason`, or cancel the row with a closure note.
