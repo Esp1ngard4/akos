@@ -1846,7 +1846,7 @@ def test_categories_and_calendar(root, scratch):
     run([wbs, "set", reg, "--id", "1", "--category", ""], work)
     run([wbs, "categories", reg, "Platform", "Reporting"], work)
     ok, out = run_raw([wbs, "add", reg, "Engine", "--type", "Deliverable", "--category", "Plaform"], work)
-    check("category: add holds it to the project's list", not ok and "not in the category vocabulary" in out, out)
+    check("category: add holds it to the project's list", not ok and "Category='Plaform' not in vocabulary" in out, out)
     run([wbs, "set", reg, "--id", "1", "--category", "Platform"], work)
     run([wbs, "add", reg, "Core", "--type", "Feature", "--parent", "1"], work)
     ok, out = run_raw([wbs, "check", reg], work)
@@ -3092,6 +3092,59 @@ def test_migrate_vocabulary(root, scratch):
     check("migrate: a second run has nothing to do", "0 change(s)" in out, out[:200])
 
 
+def test_one_set_of_rules(root, scratch):
+    """add, set and check hold a row to the same field rules, an edit names
+    every rule it breaks, and an added row is never lost (TD.1 v1.27)."""
+    import json
+    print("\nOne set of field rules")
+    scripts = os.path.join(root, "TSP", "TSP.1 WBS Register", "wbs-manager", "scripts")
+    wbs = os.path.join(scripts, "wbs.py")
+    work = os.path.join(scratch, "rules")
+    os.makedirs(work, exist_ok=True)
+    reg = os.path.join(work, "WBS Atlas.json")
+    run_raw([os.path.join(scripts, "create_wbs.py"), reg, "Atlas"], work)
+    run_raw([wbs, "add", reg, "A deliverable", "--type", "Deliverable"], work)
+    run_raw([wbs, "add", reg, "A story", "--parent", "1"], work)
+    before = io.open(reg, encoding="utf-8").read()
+
+    ok, out = run_raw([wbs, "set", reg, "--id", "2", "--horizon", "Soon"], work)
+    check("rules: set refuses a Horizon outside the vocabulary",
+          not ok and "Horizon='Soon' not in vocabulary" in out, out)
+    ok, out = run_raw([wbs, "set", reg, "--id", "2", "--key-deliverable", "Y"], work)
+    check("rules: set refuses Key Deliverable on a Story", not ok and "Key Deliverable=Y on a Story" in out, out)
+    ok, out = run_raw([wbs, "set", reg, "--id", "2", "--horizon", "Soon", "--status", "Later"], work)
+    check("rules: an edit names every rule it breaks, writes nothing",
+          not ok and "Horizon='Soon'" in out and "Status='Later'" in out
+          and io.open(reg, encoding="utf-8").read() == before, out)
+    ok, out = run_raw([wbs, "add", reg, "Bad", "--priority", "Urgent", "--parent", "99"], work)
+    check("rules: add names every rule a new row breaks",
+          not ok and "Priority='Urgent'" in out and "Parent 99 does not exist" in out, out)
+    ok, out = run_raw([wbs, "set", reg, "--id", "1", "--parent", "2"], work)
+    check("rules: set refuses a Parent that closes a cycle", not ok and "closes a cycle" in out, out)
+
+    data = json.load(io.open(reg, encoding="utf-8"))
+    data["items"][1]["Horizon"] = "Soon"
+    data["items"][1]["Key Deliverable"] = "Y"
+    io.open(reg, "w", encoding="utf-8").write(json.dumps(data, indent=2))
+    ok, out = run_raw([wbs, "check", reg], work)
+    check("rules: check reports the same Horizon rule", "item 2: Horizon='Soon' not in vocabulary" in out, out[-400:])
+    check("rules: check reports the same Key Deliverable rule", "item 2: Key Deliverable=Y on a Story" in out, out[-400:])
+    data = json.load(io.open(reg, encoding="utf-8"))
+    del data["items"][1]["Key Deliverable"]          # held on every write
+    io.open(reg, "w", encoding="utf-8").write(json.dumps(data, indent=2))
+    ok, out = run_raw([wbs, "set", reg, "--id", "2", "--title", "Renamed"], work)
+    check("rules: an edit is not refused for a value it does not write", ok, out)
+
+    bare = os.path.join(work, "WBS Bare.json")
+    data = json.load(io.open(reg, encoding="utf-8"))
+    del data["items"]
+    io.open(bare, "w", encoding="utf-8").write(json.dumps(data, indent=2))
+    ok, out = run_raw([wbs, "add", bare, "First row"], work)
+    saved = json.load(io.open(bare, encoding="utf-8")).get("items") or []
+    check("rules: a row added to a register with no items is saved",
+          ok and [r.get("Title") for r in saved] == ["First row"], out)
+
+
 def test_installer_docs(root, scratch):
     """A tool's TD is always placed in its folder, as its lock's TD part, and
     every command works on it while seeing the TD files only.
@@ -3384,6 +3437,7 @@ def main():
         test_under_a_parent(root, scratch)
         test_reopen_by_hand(root, scratch)
         test_migrate_vocabulary(root, scratch)
+        test_one_set_of_rules(root, scratch)
         test_numbered_layout(root, scratch)
         test_installer_docs(root, scratch)
         test_installer_update(root, scratch)

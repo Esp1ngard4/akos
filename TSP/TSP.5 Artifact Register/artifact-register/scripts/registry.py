@@ -171,6 +171,18 @@ def rows(data, name):
     return data.get(name, [])
 
 
+def add_row(data, name, row):
+    """Append a row, creating the collection when the register has none yet.
+
+    `rows` hands back a fresh empty list for a missing collection, so a row
+    appended to it would be lost without a word. It stays as it is: creating
+    the collection on a read would write an empty one into a register that
+    never had it, and change its hash.
+    """
+    data.setdefault(name, []).append(row)
+    return row
+
+
 def get(data, name, key, value):
     for row in rows(data, name):
         if str(row.get(key, "")).strip() == str(value).strip():

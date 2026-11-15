@@ -154,7 +154,7 @@ There is **no `key_deliverables` collection.** A deliverable is a row whose `Key
 
 1. **The register is the source of truth; the dashboard is generated.** Never hand-edit the HTML — it is overwritten in full on every refresh.
 2. **`ID` is never reused and never changed.** Renumber `Code` freely instead.
-3. **Use `wbs.py` for the edits with rules attached** — claiming an ID, setting `Parent`, tagging `Key Deliverable`, anything vocabulary-bound. Reaching for `registry.py` to do those by hand bypasses the rules rather than following them. Everything else is a plain field edit: `R.load`, change the row, `R.save`, which keeps `updated` and `values_hash` correct.
+3. **Use `wbs.py` for the edits with rules attached** — claiming an ID, setting `Parent`, tagging `Key Deliverable`, anything vocabulary-bound. Reaching for `registry.py` to do those by hand bypasses the rules rather than following them. Everything else is a plain field edit: `R.load`, change the row, `R.save`, which keeps `updated` and `values_hash` correct. A new row in any collection goes in through `R.add_row(data, name, row)`, which creates the collection when it is missing: `R.rows` hands back a fresh list for a missing one, and a row appended to that list is lost.
 4. **`Parent` holds a stable `ID`, never a `Code`.** The hierarchy has to survive renumbering, and `Code` is renumbered by exactly the restructuring the parenting rule invites.
 5. **Deliverables are a view, not a collection.** Never reintroduce a parallel list — the link between a deliverable and the work that delivers it is `Parent`, and a second collection cannot express it.
 6. **No derived values in the register** — effort rollups, counts and percentages are computed by the dashboard generator, not stored.
@@ -291,7 +291,9 @@ python <skill-path>/scripts/wbs.py pullins [--root <folder>] [--sprint <ID>] [--
 python <skill-path>/scripts/wbs.py check "<register>"
 ```
 
-Reports duplicate IDs, parents that do not exist or close cycles, vocabulary violations, `Key Deliverable` on rows that cannot carry it, and rows with no Type.
+Reports duplicate IDs, parents that do not exist or close cycles, vocabulary violations in every vocabulary field (Horizon and Key Deliverable included), `Key Deliverable` on rows that cannot carry it, and rows with no Type. These field rules are the ones `add` and `set` refuse an edit on, so a value a write would refuse is one `check` reports; a refused edit names every rule it breaks, not just the first.
+
+Inside `wbs.py`, a field rule goes in `row_problems` (the one place `add`, `set` and `check` read), and a step of an edit takes `(data, row, edit, log)`: the values it reads come on the `Edit`, never from the command-line arguments, and it records on the `Log` what it changed (`change`) apart from the advice it gives (`note`).
 
 It also holds the two time fields apart, which is what stops `Horizon` rotting into noise:
 

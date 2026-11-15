@@ -63,6 +63,17 @@ import create_wbs as C                                          # noqa: E402
 ITEMS = "items"
 SPRINTS = "sprints"
 SCHEDULE_LOG = "schedule_log"
+# The multi-word field names, named once. A typo in one reads as an empty
+# field and fails silently; a typo in a constant's name fails at once.
+# One-word names (ID, Parent, Status, Type...) stay literal (WP219).
+ESTIMATE = "Estimated Effort (h)"
+KEY_DELIVERABLE = "Key Deliverable"
+ACCEPTANCE = "Acceptance Criteria"
+SPRINT_PLANNED = "Sprint Planned"
+SPRINT_ADDED = "Sprint Added"
+SPRINT_ENDED = "Sprint Ended"
+ACTUAL_START = "Actual Start"
+ACTUAL_END = "Actual End"
 # Below this many characters a Description cannot state a problem; `refined`
 # reports it as thin rather than as present.
 THIN_DESCRIPTION = 20
@@ -73,7 +84,7 @@ DATE_ARGS = [(f.lower().replace(" ", "_"), f) for f in C.DATE_FIELDS]
 # about how soon. Without this the field rots exactly as Next/Future did in
 # Sprint Planned - 18 of 45 rows stale and nothing to catch it.
 HORIZON_CLEARS_ON = ("Done", "Cancelled")
-SPRINT_FIELDS_ON_ITEM = ("Sprint Planned", "Sprint Added", "Sprint Ended")
+SPRINT_FIELDS_ON_ITEM = (SPRINT_PLANNED, SPRINT_ADDED, SPRINT_ENDED)
 # --flag -> field, the same shape as DATE_ARGS. The fields were in the schema
 # and in every register's field order from the start, but nothing could write
 # them, so they stood at 0 of 97 rows while `check` validated them, `metrics`
@@ -100,7 +111,7 @@ def sprint_ids(row):
 
 def committed_to(row, sprint):
     """Planned into it at the start, or committed to it again later."""
-    return row.get("Sprint Planned") == sprint or sprint in carried(row)
+    return row.get(SPRINT_PLANNED) == sprint or sprint in carried(row)
 
 
 # What the close-out decided for a row the sprint held and did not finish:
@@ -129,8 +140,8 @@ def closeout_for(row, sprint):
 
 def held_sprints(row):
     """The sprints a row was committed or pulled into."""
-    return [s for s in [row.get("Sprint Planned")] + carried(row)
-            + [row.get("Sprint Added")] if s]
+    return [s for s in [row.get(SPRINT_PLANNED)] + carried(row)
+            + [row.get(SPRINT_ADDED)] if s]
 
 
 def sprint_order(data):
@@ -181,13 +192,6 @@ def vocabulary(data, name):
                 .get("vocabularies", {}).get(name) or [])
 
 
-def check_vocab(data, name, value):
-    allowed = vocabulary(data, name)
-    if value and allowed and value not in allowed:
-        sys.exit("%r is not in the %s vocabulary.\n  allowed: %s"
-                 % (value, name, ", ".join(allowed)))
-
-
 def as_id(value):
     """IDs are integers; keep them that way however they arrived."""
     if value in (None, ""):
@@ -196,18 +200,62 @@ def as_id(value):
     return int(text) if text.lstrip("-").isdigit() else text
 
 
+def id_key(value):
+    """An ID as the one form every comparison and lookup uses.
+
+    Stored IDs are integers (as_id), but an ID also arrives as text from the
+    command line and as a Parent written by hand, so 42 and "42" have to meet.
+    """
+    return str(value)
+
+
+def same_id(a, b):
+    return id_key(a) == id_key(b)
+
+
+# --------------------------------------------------------------------------- #
+# The tree, indexed once per register state. Every question about it (a row by
+# its ID, a row's children, its subtree, its leaves, its ancestors) used to
+# scan every row, and `check` asks them for every row: 25 s on a 2,000-row
+# register (WP219). The index is rebuilt when a row is added (the size
+# changes) and on request when a Parent is rewritten in place (reindex).
+
+class Index(object):
+    def __init__(self, items):
+        self.items, self.size = items, len(items)
+        self.by_id, self.children = {}, {}
+        for r in items:
+            self.by_id.setdefault(id_key(r.get("ID")), r)      # the first wins, as a scan found it
+            self.children.setdefault(id_key(r.get("Parent")), []).append(r)
+
+
+_INDEXES = {}
+
+
+def index(data):
+    items = R.rows(data, ITEMS)
+    hit = _INDEXES.get(id(data))
+    if hit is None or hit[0] is not data or hit[1].items is not items \
+            or hit[1].size != len(items):
+        hit = (data, Index(items))
+        _INDEXES[id(data)] = hit
+    return hit[1]
+
+
+def reindex(data):
+    """After a Parent is rewritten in place, which the size cannot show."""
+    _INDEXES.pop(id(data), None)
+
+
 def find(data, wanted):
-    for row in R.rows(data, ITEMS):
-        if str(row.get("ID")) == str(wanted):
-            return row
-    return None
+    return index(data).by_id.get(id_key(wanted))
 
 
 def ancestors(data, start):
     """Walk Parent upward, stopping on a cycle rather than looping forever."""
     seen, node = [], find(data, start)
     while node is not None and node.get("Parent") not in (None, ""):
-        pid = str(node["Parent"])
+        pid = id_key(node["Parent"])
         if pid in seen:
             break
         seen.append(pid)
@@ -215,62 +263,84 @@ def ancestors(data, start):
     return seen
 
 
-def check_parent(data, child_id, parent):
-    if parent in (None, ""):
-        return
-    if find(data, parent) is None:
-        sys.exit("No item with ID %s to be the parent. Parent holds the "
-                 "parent's stable ID, never its Code." % parent)
-    if child_id is not None and str(parent) == str(child_id):
-        sys.exit("An item cannot be its own parent.")
-    if child_id is not None and str(child_id) in ancestors(data, parent):
-        sys.exit("That parent is a descendant of item %s - it would close a "
-                 "cycle." % child_id)
+# The fields held to the register's own vocabularies, and the vocabulary each
+# reads: the one list `add`, `set` and `check` all use. Two lists had drifted
+# apart - Horizon held on a write and not by check, Key Deliverable the
+# reverse (WP219).
+VOCAB_FIELDS = (("Type", "type"), ("Class", "class"), ("Nature", "nature"),
+                ("Delivers", "delivers"), ("Status", "status"),
+                ("Priority", "priority"), ("Horizon", "horizon"),
+                ("Category", "category"), (KEY_DELIVERABLE, "key deliverable"))
 
 
-def check_deliverable(row):
-    if row.get("Key Deliverable") == "Y" and row.get("Type") not in DELIVERABLE_LEVELS:
-        sys.exit("Key Deliverable = Y needs Type to be one of %s - it is %r. "
-                 "Deliverables and Features name things; Stories and Tasks name "
-                 "activity, and an activity cannot be reported as a deliverable."
-                 % (" / ".join(DELIVERABLE_LEVELS), row.get("Type")))
+def row_problems(data, row, fields=None):
+    """Every rule one row breaks, as messages; none, an empty list.
+
+    The field rules live here and nowhere else: `add` and `set` refuse the
+    edit on any of them, `check` reports them as errors. `fields` limits the
+    vocabulary and Parent rules to the fields an edit writes, so an edit is
+    not refused for a value it did not touch. Key Deliverable is always held,
+    as it always was on a write.
+    """
+    touched = lambda f: fields is None or f in fields
+    out = []
+    for field, name in VOCAB_FIELDS:
+        value, allowed = row.get(field), vocabulary(data, name)
+        if touched(field) and value and allowed and value not in allowed:
+            out.append("%s=%r not in vocabulary (allowed: %s)"
+                       % (field, value, ", ".join(allowed)))
+    parent = row.get("Parent")
+    if touched("Parent") and parent not in (None, ""):
+        rid = row.get("ID")
+        if find(data, parent) is None:
+            out.append("Parent %s does not exist - Parent holds the parent's "
+                       "stable ID, never its Code" % parent)
+        elif rid is not None and (same_id(parent, rid) or id_key(rid) in ancestors(data, parent)):
+            out.append("Parent %s closes a cycle" % parent)
+    if row.get(KEY_DELIVERABLE) == "Y" and row.get("Type") not in DELIVERABLE_LEVELS:
+        out.append("Key Deliverable=Y on a %s - only a %s names a thing, and an "
+                   "activity cannot be reported as a deliverable"
+                   % (row.get("Type") or "row with no Type", " or ".join(DELIVERABLE_LEVELS)))
+    return out
+
+
+def refuse(problems, what):
+    """Stop an edit that breaks a rule, naming every rule it breaks."""
+    if problems:
+        sys.exit("%s:\n  %s" % (what, "\n  ".join(problems)))
 
 
 CLOSED = ("Done", "Cancelled")
 
 
 def has_children(data, item_id):
-    return any(str(r.get("Parent")) == str(item_id) for r in R.rows(data, ITEMS))
+    return bool(index(data).children.get(id_key(item_id)))
 
 
-def subtree_ids(rows, item_id):
-    """IDs (as strings) of every row below `item_id`, Cancelled included."""
-    kids = {}
-    for r in rows:
-        kids.setdefault(str(r.get("Parent")), []).append(str(r.get("ID")))
-    out, stack = set(), list(kids.get(str(item_id), []))
+def subtree_ids(data, item_id):
+    """IDs (as id_key) of every row below `item_id`, Cancelled included."""
+    kids = index(data).children
+    out, stack = set(), [id_key(r.get("ID")) for r in kids.get(id_key(item_id), [])]
     while stack:
         rid = stack.pop()
         if rid in out:
             continue                    # a cycle is check's to report
         out.add(rid)
-        stack.extend(kids.get(rid, []))
+        stack.extend(id_key(r.get("ID")) for r in kids.get(rid, []))
     return out
 
 
 def leaves_under(data, item_id):
     """The live (not Cancelled) leaves at or below a row."""
-    rows = [r for r in R.rows(data, ITEMS) if r.get("Status") != "Cancelled"]
-    kids = {}
-    for r in rows:
-        kids.setdefault(str(r.get("Parent")), []).append(r)
-    out, stack, seen = [], list(kids.get(str(item_id), [])), set()
+    kids = index(data).children
+    live = lambda rid: [r for r in kids.get(id_key(rid), []) if r.get("Status") != "Cancelled"]
+    out, stack, seen = [], live(item_id), set()
     while stack:
         r = stack.pop()
-        if str(r.get("ID")) in seen:
+        if id_key(r.get("ID")) in seen:
             continue                    # a cycle is check's to report, not ours to loop on
-        seen.add(str(r.get("ID")))
-        below = kids.get(str(r.get("ID")))
+        seen.add(id_key(r.get("ID")))
+        below = live(r.get("ID"))
         if below:
             stack.extend(below)
         else:
@@ -285,12 +355,12 @@ def estimate_gap(data, row):
     parent's estimate is the top-down figure made before it was broken down,
     so it is compared with the breakdown, never added to it.
     """
-    own = row.get("Estimated Effort (h)")
+    own = row.get(ESTIMATE)
     if not own or not has_children(data, row.get("ID")):
         return None
     leaves = leaves_under(data, row.get("ID"))
-    total = round(sum(l.get("Estimated Effort (h)") or 0 for l in leaves), 2)
-    unestimated = sum(1 for l in leaves if not l.get("Estimated Effort (h)"))
+    total = round(sum(l.get(ESTIMATE) or 0 for l in leaves), 2)
+    unestimated = sum(1 for l in leaves if not l.get(ESTIMATE))
     return None if total == own and not unestimated else (own, total, unestimated)
 
 
@@ -315,7 +385,57 @@ def log_schedule(data, item_id, field, before, after, reason):
                  "From": before or "", "To": after or "", "Reason": reason})
 
 
-def apply_dates(data, row, args, changed, creating=False):
+# --------------------------------------------------------------------------- #
+# What an edit asks of a row, and what it did (WP219). The steps below each
+# take (data, row, edit, log): an Edit holds every value they read, built once
+# from the command line or directly by a command that edits a row itself
+# (split, closeout), so no step reads argparse; a Log collects what changed
+# and the advice given, apart, and prints them as one list in order.
+
+class Edit(object):
+    FIELDS = ("status", "closure", "reopen", "reason", "milestone", "sprint_carried",
+              "reopen_parent", "in_sprint", "later", "pulled_in", "outside_sprint",
+              "register") + tuple(d for d, _ in DATE_ARGS) + tuple(d for d, _ in SPRINT_ARGS)
+
+    def __init__(self, was=None, creating=False, **values):
+        unknown = set(values) - set(self.FIELDS)
+        if unknown:
+            raise TypeError("Edit has no field %s" % ", ".join(sorted(unknown)))
+        self.was = was                # the row's Status before this edit
+        self.creating = creating      # the row is being added, not changed
+        for name in self.FIELDS:
+            setattr(self, name, values.get(name))
+
+    @classmethod
+    def from_args(cls, args, was=None, creating=False):
+        return cls(was=was, creating=creating,
+                   **{name: getattr(args, name, None) for name in cls.FIELDS})
+
+
+class Log(object):
+    def __init__(self):
+        self.entries = []             # (kind, text), kind "change" or "note"
+
+    def change(self, text):
+        self.entries.append(("change", text))
+
+    def note(self, text):
+        self.entries.append(("note", text))
+
+    def changes(self):
+        return [t for k, t in self.entries if k == "change"]
+
+    def notes(self):
+        return [t for k, t in self.entries if k == "note"]
+
+    def __iter__(self):
+        return iter(t if k == "change" else "note: " + t for k, t in self.entries)
+
+    def __len__(self):
+        return len(self.entries)
+
+
+def apply_dates(data, row, edit, log):
     """Set the schedule fields, with the three rules that make them mean something.
 
     A baseline is write-once (R9) - one that can be quietly edited is not a
@@ -327,17 +447,17 @@ def apply_dates(data, row, args, changed, creating=False):
     second is the more useful signal.
     """
     for dest, field in DATE_ARGS:
-        value = getattr(args, dest, None)
+        value = getattr(edit, dest)
         if value is None:
             continue
         check_date(field, value)
         before = row.get(field)
 
-        if field in C.BASELINE_FIELDS and before and not creating:
+        if field in C.BASELINE_FIELDS and before and not edit.creating:
             sys.exit("%s is already %r on item %s. A baseline is set once - "
                      "use `wbs.py rebaseline` to move it, which records the "
                      "previous value and why." % (field, before, row.get("ID")))
-        if field not in C.BASELINE_FIELDS and not creating \
+        if field not in C.BASELINE_FIELDS and not edit.creating \
                 and has_children(data, row.get("ID")) and value != "":
             sys.exit("%s is derived on item %s, which has children - it is the "
                      "span of its descendants, computed at render time. Set it "
@@ -347,18 +467,18 @@ def apply_dates(data, row, args, changed, creating=False):
         # there is no "why it moved" to log. Asking anyway taught callers to
         # type filler, and refused the whole edit - a planning commit lost
         # its Sprint Planned and baseline with it.
-        if field in C.PLANNED_FIELDS and not creating and before not in (None, "")                 and str(before) != str(value):
-            if not getattr(args, "reason", None):
+        if field in C.PLANNED_FIELDS and not edit.creating and before not in (None, "")                 and str(before) != str(value):
+            if not edit.reason:
                 sys.exit("Moving %s needs --reason. The log of why a date moved "
                          "is the point of keeping one." % field)
-            log_schedule(data, row.get("ID"), field, before, value, args.reason)
+            log_schedule(data, row.get("ID"), field, before, value, edit.reason)
 
         if value == "":
             row.pop(field, None)
-            changed.append("%s cleared" % field)
+            log.change("%s cleared" % field)
         else:
             row[field] = value
-            changed.append("%s=%s" % (field, value))
+            log.change("%s=%s" % (field, value))
 
 
 # Status is the trigger for an actual date - they are two halves of one fact,
@@ -366,28 +486,28 @@ def apply_dates(data, row, args, changed, creating=False):
 # Stamped rather than asked for, because a date nobody is prompted for is a
 # date nobody writes; announced rather than silent, because a wrong one has
 # to be correctable.
-STATUS_STAMPS = (("Implementing", "Actual Start"),
-                 ("Done", "Actual End"), ("Cancelled", "Actual End"))
+STATUS_STAMPS = (("Implementing", ACTUAL_START),
+                 ("Done", ACTUAL_END), ("Cancelled", ACTUAL_END))
 
 
-def stamp_actuals(data, row, args, changed):
-    if not args.status:
+def stamp_actuals(data, row, edit, log):
+    if not edit.status:
         return
     if has_children(data, row.get("ID")):
         return                       # a parent's actuals are its children's
     for status, field in STATUS_STAMPS:
-        if args.status != status or row.get(field):
+        if edit.status != status or row.get(field):
             continue
-        if getattr(args, field.lower().replace(" ", "_"), None):
+        if getattr(edit, field.lower().replace(" ", "_")):
             continue                 # an explicit value was passed; leave it
         today = date.today()
         row[field] = "%d-%s-%d" % (today.year, D.MONTHS[today.month - 1], today.day)
-        changed.append("%s=%s (stamped: Status is now %s; pass --%s to correct)"
+        log.change("%s=%s (stamped: Status is now %s; pass --%s to correct)"
                        % (field, row[field], status,
                           field.lower().replace(" ", "-")))
 
 
-def clear_horizon_on_close(row, args, changed):
+def clear_horizon_on_close(data, row, edit, log):
     """Closing a row settles how soon it was wanted, so the intention goes.
 
     `check` has always errored on a closed row that still carries a Horizon,
@@ -396,10 +516,10 @@ def clear_horizon_on_close(row, args, changed):
     hand afterwards. Three of those in two days is the argument for doing it
     here, beside the actual-date stamp it belongs with.
     """
-    if getattr(args, "status", None) not in HORIZON_CLEARS_ON:
+    if edit.status not in HORIZON_CLEARS_ON:
         return
     if row.pop("Horizon", None):
-        changed.append("Horizon cleared (a %s row supersedes it)" % args.status)
+        log.change("Horizon cleared (a %s row supersedes it)" % edit.status)
 
 
 # A closure note is how a closed row says what happened and whether its AC
@@ -413,36 +533,36 @@ CLOSURE_MARK = re.compile(r"(^|\n)Closure \d{4}-[A-Z][a-z]{2}-\d{1,2} \(")
 # outcome each delivered, not a sweep.
 
 
-def apply_closure(row, args, changed, was):
+def apply_closure(data, row, edit, log):
     """Closing a row takes a note, the way moving a date takes a reason.
 
     Only on the transition: correcting a date on a row that is already Done
     does not ask for a second note. Stamped with the date and the status so
     a later close (a reopened row closing again) reads as its own entry.
     """
-    note = getattr(args, "closure", None)
-    closing = getattr(args, "status", None) in HORIZON_CLEARS_ON \
-        and was not in HORIZON_CLEARS_ON
+    note = edit.closure
+    closing = edit.status in HORIZON_CLEARS_ON \
+        and edit.was not in HORIZON_CLEARS_ON
     if note is not None and not note.strip():
         sys.exit("--closure is empty. Say what happened and where each "
                  "acceptance criterion stands.")
     if closing and not note:
         ask = ("what happened, where each acceptance criterion stands (with "
                "the reason for any gap) and any follow-up"
-               if args.status == "Done" else
+               if edit.status == "Done" else
                "why it was dropped and where anything it held went")
         sys.exit("Closing item %s as %s needs --closure. Say %s - the row is "
-                 "what gets read afterwards." % (row.get("ID"), args.status, ask))
+                 "what gets read afterwards." % (row.get("ID"), edit.status, ask))
     if note and not closing:
         sys.exit("--closure goes with moving a row to Done or Cancelled. To "
                  "add to a row that is already closed, use `wbs.py note`.")
     if not note:
         return
-    entry = "Closure %s (%s): %s" % (today_text(), args.status, one_paragraph(note))
+    entry = "Closure %s (%s): %s" % (today_text(), edit.status, one_paragraph(note))
     # Newest first, the order DF version histories keep: a closed row is read
     # for how it ended, so that is what it opens with.
     row["Comments"] = ("%s\n\n%s" % (entry, row.get("Comments") or "")).strip()
-    changed.append("closure note added at the top of Comments")
+    log.change("closure note added at the top of Comments")
 
 
 def today_text():
@@ -494,7 +614,7 @@ def sprint_on(data, stamp):
     return None
 
 
-def apply_sprints(data, row, args, changed):
+def apply_sprints(data, row, edit, log):
     """Write the sprint fields, refusing an ID the calendar never had.
 
     Refused here rather than left for `check`, because a mistyped sprint ID
@@ -503,12 +623,12 @@ def apply_sprints(data, row, args, changed):
     """
     known = sprint_calendar(data)
     for dest, field in SPRINT_ARGS:
-        value = getattr(args, dest, None)
+        value = getattr(edit, dest)
         if value is None:
             continue
         if value == "":                      # explicit clear
             row.pop(field, None)
-            changed.append("%s cleared" % field)
+            log.change("%s cleared" % field)
             continue
         if known and value not in known:
             sys.exit("%r is not a sprint in this register's calendar.\n"
@@ -517,21 +637,21 @@ def apply_sprints(data, row, args, changed):
             sys.exit("This register has no sprint calendar to check %r "
                      "against.\n  run: wbs.py sprints import" % value)
         row[field] = value
-        changed.append("%s=%s" % (field, value))
+        log.change("%s=%s" % (field, value))
         # A commitment supersedes an intention, and `check` errors when both
         # stand. Clearing it here is what stops the two drifting apart - the
         # drift that left Next/Future stale in Sprint Planned on 18 of 45 rows.
-        if field == "Sprint Planned" and row.pop("Horizon", None):
-            changed.append("Horizon cleared (a sprint supersedes it)")
+        if field == SPRINT_PLANNED and row.pop("Horizon", None):
+            log.change("Horizon cleared (a sprint supersedes it)")
 
     # Carried adds to a list rather than replacing, since each recommitment is
     # its own fact. '' clears the list - the way to undo a mistaken entry.
-    value = getattr(args, "sprint_carried", None)
+    value = edit.sprint_carried
     if value is None:
         return
     if value == "":
         if row.pop(CARRIED, None) is not None:
-            changed.append("%s cleared" % CARRIED)
+            log.change("%s cleared" % CARRIED)
         return
     if not known:
         sys.exit("This register has no sprint calendar to check %r "
@@ -539,7 +659,7 @@ def apply_sprints(data, row, args, changed):
     if value not in known:
         sys.exit("%r is not a sprint in this register's calendar.\n"
                  "  known: %s" % (value, ", ".join(sorted(known))))
-    if value == row.get("Sprint Planned"):
+    if value == row.get(SPRINT_PLANNED):
         sys.exit("%s is this row's Sprint Planned - carried means committed "
                  "again in a later sprint." % value)
     now = carried(row)
@@ -548,23 +668,23 @@ def apply_sprints(data, row, args, changed):
     # Why it did not finish is the part nobody can reconstruct later, and the
     # row is what gets read once the sprint's record is closed - the same
     # bargain as a moved date's --reason and a closure's --closure.
-    reason = (getattr(args, "reason", None) or "").strip()
+    reason = (edit.reason or "").strip()
     # The close-out settled the why when it carried or landed the row here,
     # so planning does not ask it twice.
     settled = next((c for c in reversed(closeouts(row)) if c.get("Target") == value), None)
     if not reason and settled:
         reason = settled.get("Reason", "")
-        changed.append("reason taken from the %s close-out" % settled.get("Sprint"))
+        log.change("reason taken from the %s close-out" % settled.get("Sprint"))
     if not reason:
         sys.exit("Carrying a row into %s needs --reason: why it did not finish "
                  "where it was committed." % value)
     row[CARRIED] = now + [value]
     add_note(row, "Carried into %s: %s" % (value, reason))
-    changed.append("%s += %s (reason noted in Comments)" % (CARRIED, value))
+    log.change("%s += %s (reason noted in Comments)" % (CARRIED, value))
     # A parked row groomed back to Next is committed again: the commitment
     # supersedes the intention, as it does for Sprint Planned.
     if row.pop("Horizon", None):
-        changed.append("Horizon cleared (a sprint supersedes it)")
+        log.change("Horizon cleared (a sprint supersedes it)")
 
 
 # Statuses that mean "not committed yet". Committing a row to a sprint ends
@@ -574,25 +694,25 @@ def apply_sprints(data, row, args, changed):
 UNCOMMITTED = ("Portfolio Backlog", "Funnel")
 
 
-def commit_status(row, args, changed):
+def commit_status(data, row, edit, log):
     """A commitment means Not Started - unless a Status was passed with it.
 
     Only Sprint Planned and Sprint Carried commit; Sprint Added records work
     pulled in, which normally starts at once and is given its Status then.
     """
-    if getattr(args, "status", None):
+    if edit.status:
         return                       # an explicit value was passed; leave it
-    if not (getattr(args, "sprint_planned", None)
-            or getattr(args, "sprint_carried", None)):
+    if not (edit.sprint_planned
+            or edit.sprint_carried):
         return
     if row.get("Status") not in UNCOMMITTED:
         return
-    changed.append("Status=Not Started (was %s: committing to a sprint means "
+    log.change("Status=Not Started (was %s: committing to a sprint means "
                    "Not Started; pass --status to correct)" % row["Status"])
     row["Status"] = "Not Started"
 
 
-def stamp_sprint_ended(data, row, args, changed):
+def stamp_sprint_ended(data, row, edit, log):
     """Done closes a row into whatever sprint the calendar was on that day.
 
     The same bargain as the actual dates: derived from a fact already being
@@ -600,20 +720,20 @@ def stamp_sprint_ended(data, row, args, changed):
     write down. Only Done - a cancelled row delivered nothing, and delivery
     is what `metrics` counts.
     """
-    if getattr(args, "status", None) != "Done" or row.get("Sprint Ended"):
+    if edit.status != "Done" or row.get(SPRINT_ENDED):
         return
-    if getattr(args, "sprint_ended", None):
+    if edit.sprint_ended:
         return                       # an explicit value was passed; leave it
     if has_children(data, row.get("ID")):
         return                       # a parent's membership is its children's
-    ended = D.resolve(row.get("Actual End"))
+    ended = D.resolve(row.get(ACTUAL_END))
     if not ended:
         return
     sid = sprint_on(data, ended["start"])
     if not sid:
         return
-    row["Sprint Ended"] = sid
-    changed.append("Sprint Ended=%s (stamped from Actual End %s; pass "
+    row[SPRINT_ENDED] = sid
+    log.change("Sprint Ended=%s (stamped from Actual End %s; pass "
                    "--sprint-ended to correct)" % (sid, ended["text"]))
 
 
@@ -638,51 +758,51 @@ def committed_now(row, sprint):
     committed child does not commit its parent, whose AC can stay unmet when
     every child is done. The same rule `sprint_populations` counts by, so the
     gate and the metrics agree on what was in the sprint."""
-    return committed_to(row, sprint) or row.get("Sprint Added") == sprint
+    return committed_to(row, sprint) or row.get(SPRINT_ADDED) == sprint
 
 
 def closed_chain(data, parent):
     """The parent and every closed row above it, up to the first open one."""
     chain, seen, cur = [], set(), parent
-    while cur is not None and cur.get("Status") in CLOSED and str(cur.get("ID")) not in seen:
+    while cur is not None and cur.get("Status") in CLOSED and id_key(cur.get("ID")) not in seen:
         chain.append(cur)
-        seen.add(str(cur.get("ID")))
+        seen.add(id_key(cur.get("ID")))
         cur = find(data, cur.get("Parent")) if cur.get("Parent") not in (None, "") else None
     return chain, cur
 
 
-def reopen(row, why, changed, status="Implementing", was=None):
+def reopen(data, row, why, log, status="Implementing", was=None):
     """Back to an open status, its finish undone, the reason noted. The closure
     note stays: closing again adds a second one above it."""
     was = was or row.get("Status")
     row["Status"] = status
-    for field in ("Actual End", "Sprint Ended"):
+    for field in (ACTUAL_END, SPRINT_ENDED):
         row.pop(field, None)
     add_note(row, "Was %s. %s" % (was, why.strip()), "Reopened")
-    changed.append("item %s reopened (was %s): Actual End and Sprint Ended cleared"
+    log.change("item %s reopened (was %s): Actual End and Sprint Ended cleared"
                    % (row.get("ID"), was))
 
 
-def apply_reopen(row, args, changed, was):
+def apply_reopen(data, row, edit, log):
     """A closed row moved back to an open status: the mirror of a close. It
     asks why, as a close asks what happened, and undoes the finish, or the
     roadmap and the sprint metrics go on showing it finished."""
-    why = getattr(args, "reopen", None)
+    why = edit.reopen
     if why is not None and not why.strip():
         sys.exit("--reopen is empty. Say why the row is open again.")
-    reopening = was in CLOSED and args.status and args.status not in CLOSED
+    reopening = edit.was in CLOSED and edit.status and edit.status not in CLOSED
     if reopening and not why:
         sys.exit("Reopening item %s (was %s) needs --reopen \"<why>\": what showed "
                  "it was not finished. Its finish date and sprint are cleared."
-                 % (row.get("ID"), was))
+                 % (row.get("ID"), edit.was))
     if why and not reopening:
         sys.exit("--reopen goes with moving a Done or Cancelled row back to an "
-                 "open status; item %s is %s." % (row.get("ID"), was))
+                 "open status; item %s is %s." % (row.get("ID"), edit.was))
     if why:
-        reopen(row, why, changed, args.status, was)
+        reopen(data, row, why, log, edit.status, edit.was)
 
 
-def place_under_parent(data, row, args, changed):
+def place_under_parent(data, row, edit, log):
     """An open row placed under a parent: what that work means.
 
     Under a closed parent it means the parent did not deliver its outcome, so
@@ -691,8 +811,8 @@ def place_under_parent(data, row, args, changed):
     not, and only the user knows which. Either way the new work may widen the
     parent, which only the user can judge, so that is a reminder, not a
     refusal. Returns the sprint record line for a pull-in, else None."""
-    why = getattr(args, "reopen_parent", None)
-    in_sprint, later = getattr(args, "in_sprint", False), getattr(args, "later", False)
+    why = edit.reopen_parent
+    in_sprint, later = edit.in_sprint, edit.later
     parent = find(data, row.get("Parent")) if row.get("Parent") not in (None, "") else None
     if why is not None and not why.strip():
         sys.exit("--reopen-parent is empty. Say why the parent did not deliver its outcome.")
@@ -713,12 +833,12 @@ def place_under_parent(data, row, args, changed):
     if why is not None and not chain:
         sys.exit("Item %s is %s: there is nothing to reopen." % (pid, parent.get("Status")))
     for closed in chain:
-        reopen(closed, why, changed)
+        reopen(data, closed, why, log)
 
     line = None
     sprint = current_sprint(data)
     asked = bool(sprint) and committed_now(parent, sprint) and not sprint_ids(row)
-    pulled = getattr(args, "pulled_in", None)
+    pulled = edit.pulled_in
     answers = [a for a in (in_sprint, later, pulled) if a]
     if (in_sprint or later) and not asked:
         sys.exit("--in-sprint and --later answer a row with no sprint placed under a "
@@ -735,24 +855,24 @@ def place_under_parent(data, row, args, changed):
                      % (pid, sprint, pid))
         when = "%d-%s" % (date.today().day, D.MONTHS[date.today().month - 1])
         if in_sprint:
-            row["Sprint Planned"] = sprint
+            row[SPRINT_PLANNED] = sprint
             row.pop("Horizon", None)
             if row.get("Status") in UNCOMMITTED:
                 row["Status"] = "Not Started"
             add_note(row, "In %s as part of ID %s's commitment." % (sprint, pid))
-            changed.append("Sprint Planned=%s (part of ID %s's commitment)" % (sprint, pid))
+            log.change("Sprint Planned=%s (part of ID %s's commitment)" % (sprint, pid))
         elif pulled:
             effect = pulled.strip().rstrip(".")
-            row["Sprint Added"] = sprint
+            row[SPRINT_ADDED] = sprint
             add_note(row, "Pulled into %s on %s; effect: %s." % (sprint, when, effect))
-            changed.append("Sprint Added=%s (pulled in; effect: %s)" % (sprint, pulled))
-            line = record_line(args.register, data, row, effect)
-            args.pulled_in = None            # answered here; the start gate has nothing to ask
+            log.change("Sprint Added=%s (pulled in; effect: %s)" % (sprint, pulled))
+            line = record_line(edit.register, data, row, effect)
+            edit.pulled_in = None            # answered here; the start gate has nothing to ask
         else:
-            changed.append("no sprint (--later: not part of ID %s's commitment in %s)"
+            log.change("no sprint (--later: not part of ID %s's commitment in %s)"
                            % (pid, sprint))
     if not in_sprint:
-        changed.append("note: if this widens ID %s, update its description and acceptance "
+        log.note("if this widens ID %s, update its description and acceptance "
                        "criteria and note it: wbs.py note --id %s --title \"Scope widened\" \"...\""
                        % (pid, pid))
     return line
@@ -771,20 +891,20 @@ def record_line(register_path, data, row, effect):
     """The row's line for the sprint record's Committed items, in its shape.
     `Area` is left for the user: the register does not know which area a
     project serves."""
-    hours = row.get("Estimated Effort (h)")
+    hours = row.get(ESTIMATE)
     return "| %s %s | %s |  |  | **pulled in %s**; effect: %s |" % (
         row_ref(data, row["ID"]), row.get("Title", ""),
         ("%gh" % hours) if hours is not None else "",
         "%d-%s" % (date.today().day, D.MONTHS[date.today().month - 1]), effect)
 
 
-def pull_in_gate(data, row, args, changed, was):
+def pull_in_gate(data, row, edit, log):
     """Refuse to start or close an uncommitted row without an answer. Returns
     the record line for a pull-in, else None."""
-    pulled, outside = getattr(args, "pulled_in", None), getattr(args, "outside_sprint", None)
+    pulled, outside = edit.pulled_in, edit.outside_sprint
     status = row.get("Status")
     sprint = current_sprint(data)
-    if status not in STARTS_WORK or status == was or not sprint:
+    if status not in STARTS_WORK or status == edit.was or not sprint:
         if pulled or outside:
             sys.exit("--pulled-in and --outside-sprint answer a move to Implementing "
                      "or Done in the running sprint; this edit is not one.")
@@ -798,13 +918,13 @@ def pull_in_gate(data, row, args, changed, was):
         sys.exit("One answer: --pulled-in or --outside-sprint, not both.")
     when = "%d-%s" % (date.today().day, D.MONTHS[date.today().month - 1])
     if pulled:
-        row["Sprint Added"] = sprint
+        row[SPRINT_ADDED] = sprint
         add_note(row, "Pulled into %s on %s; effect: %s." % (sprint, when, pulled.strip().rstrip(".")))
-        changed.append("Sprint Added=%s (pulled in; effect: %s)" % (sprint, pulled))
-        return record_line(args.register, data, row, pulled.strip().rstrip("."))
+        log.change("Sprint Added=%s (pulled in; effect: %s)" % (sprint, pulled))
+        return record_line(edit.register, data, row, pulled.strip().rstrip("."))
     if outside:
         add_note(row, "Worked outside the sprint (%s), %s: %s." % (sprint, when, outside.strip().rstrip(".")))
-        changed.append("noted as worked outside %s" % sprint)
+        log.change("noted as worked outside %s" % sprint)
         return None
     sys.exit("Item %s is not committed to %s, the sprint running today, so this "
              "is a pull-in or work outside the sprint. Answer one:\n"
@@ -826,53 +946,49 @@ def finish(args, data, note):
 
 # --------------------------------------------------------------------------- #
 
+def field_values(args):
+    """The plain fields `add` and `set` write, as (field, value) from the flags."""
+    return [("Parent", as_id(args.parent)), ("Code", args.code),
+            ("Type", args.type), ("Class", args.klass), ("Nature", args.nature),
+            ("Delivers", args.delivers), ("Status", args.status),
+            ("Priority", args.priority), ("Owner", args.owner),
+            (KEY_DELIVERABLE, args.key_deliverable),
+            ("Horizon", args.horizon), ("Category", args.category)]
+
+
 def cmd_add(args):
     data = R.load(args.register)
-    for field, value in (("type", args.type), ("class", args.klass),
-                         ("nature", args.nature), ("delivers", args.delivers),
-                         ("status", args.status), ("priority", args.priority),
-                         ("horizon", args.horizon), ("category", args.category)):
-        check_vocab(data, field, value)
-    check_parent(data, None, args.parent)
-
     # next_id returns 0 for an empty collection; IDs here start at 1.
     row = {"ID": R.next_id(data, ITEMS) or 1, "Title": args.title}
-    for key, value in (("Parent", as_id(args.parent)), ("Code", args.code),
-                       ("Type", args.type), ("Class", args.klass),
-                       ("Nature", args.nature),
-                       ("Delivers", args.delivers), ("Status", args.status),
-                       ("Priority", args.priority), ("Owner", args.owner),
-                       ("Key Deliverable", args.key_deliverable),
-                       ("Horizon", args.horizon), ("Category", args.category),
-                       ("Description", args.description)):
+    for key, value in field_values(args) + [("Description", args.description)]:
         if value:
             row[key] = value
     row.setdefault("Status", "Portfolio Backlog")
     row.setdefault("Type", "Story")
     row.setdefault("Nature", "Build")
     row.setdefault("Class", "Product")
-    check_deliverable(row)
-    created = []
-    apply_closure(row, args, created, None)
-    apply_dates(data, row, args, created, creating=True)
-    apply_sprints(data, row, args, created)
-    apply_milestone(data, row, args, created)
-    commit_status(row, args, created)
+    refuse(row_problems(data, row), "Not added")
+    created, edit = Log(), Edit.from_args(args, creating=True)
+    apply_closure(data, row, edit, created)
+    apply_dates(data, row, edit, created)
+    apply_sprints(data, row, edit, created)
+    apply_milestone(data, row, edit, created)
+    commit_status(data, row, edit, created)
     # A row added straight into Implementing or Done takes the same stamps a
     # status change does - adding is just the first write of that status.
-    clear_horizon_on_close(row, args, created)
-    stamp_actuals(data, row, args, created)
-    stamp_sprint_ended(data, row, args, created)
-    R.rows(data, ITEMS).append(row)
-    placed = place_under_parent(data, row, args, created)
-    line = pull_in_gate(data, row, args, created, None) or placed
+    clear_horizon_on_close(data, row, edit, created)
+    stamp_actuals(data, row, edit, created)
+    stamp_sprint_ended(data, row, edit, created)
+    R.add_row(data, ITEMS, row)
+    placed = place_under_parent(data, row, edit, created)
+    line = pull_in_gate(data, row, edit, created) or placed
     # The 100% rule: work added under a parent that carries its own estimate
     # must fit inside it, or that estimate becomes the original one.
     parent = find(data, args.parent) if args.parent else None
-    if parent is not None and parent.get("Estimated Effort (h)"):
-        created.append("note: parent %s carries its own estimate (%gh). Its children "
+    if parent is not None and parent.get(ESTIMATE):
+        created.note("parent %s carries its own estimate (%gh). Its children "
                        "are its estimate now; `check` compares the two"
-                       % (parent.get("ID"), parent["Estimated Effort (h)"]))
+                       % (parent.get("ID"), parent[ESTIMATE]))
     # Stamped values are announced, as `set` announces them, so a wrong one
     # can be corrected.
     code = finish(args, data, "Added item %s  %s%s" % (
@@ -911,48 +1027,47 @@ def cmd_set(args):
     row = find(data, args.id)
     if row is None:
         sys.exit("No item with ID %s." % args.id)
-    for field, value in (("type", args.type), ("class", args.klass),
-                         ("nature", args.nature), ("delivers", args.delivers),
-                         ("status", args.status), ("priority", args.priority),
-                         ("horizon", args.horizon), ("category", args.category)):
-        check_vocab(data, field, value)
-    if args.parent is not None:
-        check_parent(data, args.id, args.parent)
+    values = field_values(args)
+    values.insert(2, ("Title", args.title))      # after Code, where `set` has always listed it
+    edits = [(k, v) for k, v in values if v is not None]
+    # The row as this edit would leave it, held to the rules before anything is
+    # written - and only for the fields it writes.
+    after = dict(row)
+    for key, value in edits:
+        if value == "":
+            after.pop(key, None)
+        else:
+            after[key] = value
+    refuse(row_problems(data, after, fields={k for k, _ in edits}),
+           "Item %s not changed" % args.id)
 
-    changed = []
+    changed = Log()
     was = row.get("Status")
-    for key, value in (("Parent", as_id(args.parent)), ("Code", args.code),
-                       ("Title", args.title), ("Type", args.type),
-                       ("Class", args.klass),
-                       ("Nature", args.nature), ("Delivers", args.delivers),
-                       ("Status", args.status), ("Priority", args.priority),
-                       ("Owner", args.owner),
-                       ("Key Deliverable", args.key_deliverable),
-                       ("Horizon", args.horizon), ("Category", args.category)):
-        if value is None:
-            continue
+    edit = Edit.from_args(args, was=was)
+    for key, value in edits:
         if value == "":                      # explicit clear
             row.pop(key, None)
-            changed.append("%s cleared" % key)
+            changed.change("%s cleared" % key)
         else:
             row[key] = value
-            changed.append("%s=%s" % (key, value))
-    apply_dates(data, row, args, changed)
-    apply_sprints(data, row, args, changed)
-    apply_milestone(data, row, args, changed)
-    commit_status(row, args, changed)
-    apply_closure(row, args, changed, was)
-    apply_reopen(row, args, changed, was)
-    clear_horizon_on_close(row, args, changed)
-    stamp_actuals(data, row, args, changed)
-    stamp_sprint_ended(data, row, args, changed)
-    placed = place_under_parent(data, row, args, changed) if args.parent else None
+            changed.change("%s=%s" % (key, value))
+    if any(k == "Parent" for k, _ in edits):
+        reindex(data)
+    apply_dates(data, row, edit, changed)
+    apply_sprints(data, row, edit, changed)
+    apply_milestone(data, row, edit, changed)
+    commit_status(data, row, edit, changed)
+    apply_closure(data, row, edit, changed)
+    apply_reopen(data, row, edit, changed)
+    clear_horizon_on_close(data, row, edit, changed)
+    stamp_actuals(data, row, edit, changed)
+    stamp_sprint_ended(data, row, edit, changed)
+    placed = place_under_parent(data, row, edit, changed) if args.parent else None
     if not args.parent and (getattr(args, "reopen_parent", None) is not None
                             or args.in_sprint or args.later):
         sys.exit("--reopen-parent, --in-sprint and --later go with --parent: they "
                  "answer what a row placed under a parent means.")
-    line = pull_in_gate(data, row, args, changed, was) or placed
-    check_deliverable(row)
+    line = pull_in_gate(data, row, edit, changed) or placed
     if not changed:
         sys.exit("Nothing to change. Pass at least one field.")
     code = finish(args, data, "Item %s: %s" % (args.id, ", ".join(changed)))
@@ -989,13 +1104,13 @@ def cmd_note(args):
 
 SPLIT_MARK = re.compile(r"\bSplit from ID (\d+)\b")
 SPLIT_COPY = ("Class", "Nature", "Delivers", "Priority", "Owner", "Category",
-              "Sprint Planned", "Sprint Added", CARRIED)
+              SPRINT_PLANNED, SPRINT_ADDED, CARRIED)
 
 
 def split_piece_of(row):
     """The ID a row was split from, when `split` made it a piece of its parent."""
     hit = SPLIT_MARK.search(row.get("Comments") or "")
-    return hit.group(1) if hit and hit.group(1) == str(row.get("Parent")) else None
+    return hit.group(1) if hit and same_id(hit.group(1), row.get("Parent")) else None
 
 
 def cmd_split(args):
@@ -1011,7 +1126,7 @@ def cmd_split(args):
     row = find(data, args.id)
     if row is None:
         sys.exit("No item with ID %s." % args.id)
-    rid = str(row.get("ID"))
+    rid = id_key(row.get("ID"))
     if has_children(data, rid):
         sys.exit("Item %s has children: its effort is theirs. Close or carry "
                  "them instead of splitting it." % rid)
@@ -1019,8 +1134,8 @@ def cmd_split(args):
         sys.exit("Item %s is %s: there is nothing left to split."
                  % (rid, row.get("Status")))
     sprint = args.sprint or next(
-        (s for s in reversed([row.get("Sprint Planned")] + carried(row)
-                             + [row.get("Sprint Added")]) if s), None)
+        (s for s in reversed([row.get(SPRINT_PLANNED)] + carried(row)
+                             + [row.get(SPRINT_ADDED)]) if s), None)
     if not sprint:
         sys.exit("Item %s names no sprint. Pass --sprint: the sprint the "
                  "delivered part closes in." % rid)
@@ -1034,7 +1149,7 @@ def cmd_split(args):
         sys.exit("--delivered is the hours done; with none, carry the row whole.")
     whole = lambda h: int(h) if h is not None and float(h).is_integer() else h
     args.delivered = whole(args.delivered)
-    own = row.get("Estimated Effort (h)")
+    own = row.get(ESTIMATE)
     rest = whole(args.rest_effort if args.rest_effort is not None else (
         round(own - args.delivered, 2) if own else None))
     if rest is None:
@@ -1049,19 +1164,19 @@ def cmd_split(args):
     parent = find(data, piece_of) if piece_of else row
     level = row.get("Type") if row.get("Type") in ("Story", "Task") else "Story"
     title = parent.get("Title", "")      # pieces are named from what they split
-    changed, made = [], []
+    changed, made = Log(), []
     when = today_text()
 
     def piece(title_text, effort):
         new = {"ID": R.next_id(data, ITEMS) or 1, "Parent": parent["ID"],
-               "Title": title_text, "Type": level, "Estimated Effort (h)": effort}
+               "Title": title_text, "Type": level, ESTIMATE: effort}
         for field in SPLIT_COPY:
             if row.get(field):
                 new[field] = list(row[field]) if field == CARRIED else row[field]
-        if row.get("Acceptance Criteria"):
-            new["Acceptance Criteria"] = row["Acceptance Criteria"]
-        R.rows(data, ITEMS).append(new)
-        kids = [r for r in R.rows(data, ITEMS) if str(r.get("Parent")) == str(parent["ID"])]
+        if row.get(ACCEPTANCE):
+            new[ACCEPTANCE] = row[ACCEPTANCE]
+        R.add_row(data, ITEMS, new)
+        kids = [r for r in R.rows(data, ITEMS) if same_id(r.get("Parent"), parent["ID"])]
         if parent.get("Code"):
             new["Code"] = "%s.%d" % (parent["Code"], len(kids))
         return new
@@ -1070,17 +1185,17 @@ def cmd_split(args):
         # A piece split again: it closes as the delivered part, and the rest
         # goes beside it, under the same parent.
         done = row
-        done["Estimated Effort (h)"] = args.delivered
+        done[ESTIMATE] = args.delivered
         done["Title"] = args.done_title or "%s - done in %s" % (title, sprint)
-        changed.append("item %s: Estimated Effort %gh -> %gh delivered, retitled"
+        changed.change("item %s: Estimated Effort %gh -> %gh delivered, retitled"
                        % (rid, own or 0, args.delivered))
     else:
         done = piece(args.done_title or "%s - done in %s" % (title, sprint),
                      args.delivered)
         made.append(done)
         # A parent's plan and actuals are its children's span: they move.
-        if row.get("Actual Start"):
-            done["Actual Start"] = row.pop("Actual Start")
+        if row.get(ACTUAL_START):
+            done[ACTUAL_START] = row.pop(ACTUAL_START)
     remainder = piece(args.rest_title or "%s - rest after %s" % (title, sprint), rest)
     made.append(remainder)
     for field in ("Planned Start", "Planned End"):
@@ -1100,27 +1215,26 @@ def cmd_split(args):
     after = lambda sp: sp and (pos(sp) > pos(sprint) if (sp in order and sprint in order) else sp > sprint)
     kept = [c for c in carried(done) if not after(c)]
     if carried(done) != kept:
-        changed.append("item %s: Sprint Carried %s -> %s (only up to %s)"
+        changed.change("item %s: Sprint Carried %s -> %s (only up to %s)"
                        % (done["ID"], ", ".join(carried(done)), ", ".join(kept) or "none", sprint))
         if kept:
             done[CARRIED] = kept
         else:
             done.pop(CARRIED, None)
-    if after(done.get("Sprint Added")):
-        done.pop("Sprint Added")
+    if after(done.get(SPRINT_ADDED)):
+        done.pop(SPRINT_ADDED)
 
     # Close the delivered part in the sprint being closed, not in whichever
     # sprint the close-out happens to run in.
-    ns = argparse.Namespace(status="Done", closure=args.closure,
-                            actual_end=args.actual_end, actual_start=None)
-    was = done.get("Status")
+    edit = Edit(status="Done", closure=args.closure, actual_end=args.actual_end,
+                was=done.get("Status"))
     done["Status"] = "Done"
-    apply_closure(done, ns, changed, was)
+    apply_closure(data, done, edit, changed)
     if args.actual_end:
-        check_date("Actual End", args.actual_end)
-        done["Actual End"] = args.actual_end
-    stamp_actuals(data, done, ns, changed)
-    done["Sprint Ended"] = sprint
+        check_date(ACTUAL_END, args.actual_end)
+        done[ACTUAL_END] = args.actual_end
+    stamp_actuals(data, done, edit, changed)
+    done[SPRINT_ENDED] = sprint
     done.pop("Horizon", None)
 
     for new in made:
@@ -1251,41 +1365,40 @@ def cmd_closeout(args):
     elif args.target:
         sys.exit("--target goes with carry and land: a %s row has no sprint in view." % outcome)
 
-    changed, extra = [], ""
+    changed, extra = Log(), ""
     entry = {"Sprint": sprint, "Outcome": outcome}
     if target:
         entry["Target"] = target
     entry["Reason"] = one_paragraph(reason)
     entry["On"] = date.today().isoformat()
     row[CLOSEOUTS] = closeouts(row) + [entry]
-    changed.append("%s += %s %s%s" % (CLOSEOUTS, sprint, outcome, " -> %s" % target if target else ""))
+    changed.change("%s += %s %s%s" % (CLOSEOUTS, sprint, outcome, " -> %s" % target if target else ""))
     if outcome == "park":
         if row.pop("Horizon", None):
-            changed.append("Horizon cleared")
+            changed.change("Horizon cleared")
         if status not in UNCOMMITTED:
             row["Status"] = "Portfolio Backlog"
-            changed.append("Status=Portfolio Backlog (was %s)" % status)
+            changed.change("Status=Portfolio Backlog (was %s)" % status)
         # Parked work is not under way. The date goes into the note, so the
         # fact that it was started is kept where it is read.
-        if row.get("Actual Start") and not has_children(data, rid):
-            extra = " Started %s." % row.pop("Actual Start")
-            changed.append("Actual Start cleared (kept in the note)")
+        if row.get(ACTUAL_START) and not has_children(data, rid):
+            extra = " Started %s." % row.pop(ACTUAL_START)
+            changed.change("Actual Start cleared (kept in the note)")
     if outcome == "drop":
-        ns = argparse.Namespace(status="Cancelled", closure=closure,
-                                actual_end=None, actual_start=None)
+        edit = Edit(status="Cancelled", closure=closure, was=status)
         row["Status"] = "Cancelled"
-        changed.append("Status=Cancelled (was %s)" % status)
-        apply_closure(row, ns, changed, status)
-        clear_horizon_on_close(row, ns, changed)
-        stamp_actuals(data, row, ns, changed)
+        changed.change("Status=Cancelled (was %s)" % status)
+        apply_closure(data, row, edit, changed)
+        clear_horizon_on_close(data, row, edit, changed)
+        stamp_actuals(data, row, edit, changed)
     what = {"carry": "carried to %s" % target, "land": "landed on %s" % target,
             "park": "parked in the backlog", "drop": "dropped"}[outcome]
     add_note(row, "Closed out of %s, %s: %s%s" % (
         sprint, what, "see the closure note." if outcome == "drop" else entry["Reason"], extra))
-    changed.append("note added")
+    changed.change("note added")
 
     if early:
-        changed.append("an early close-out: %s runs until %s" % (sprint, ends))
+        changed.change("an early close-out: %s runs until %s" % (sprint, ends))
     code = finish(args, data, "Item %s closed out of %s: %s\n  %s"
                   % (rid, sprint, what, "\n  ".join(changed)))
     print("\n  Add to the sprint record's Carryover table:\n  " + closeout_line(data, row, entry))
@@ -1308,13 +1421,13 @@ def cmd_closeouts(args):
                 s = args.sprint
                 if s not in held_sprints(row):
                     continue
-                if row.get("Status") == "Done" and row.get("Sprint Ended") == s:
+                if row.get("Status") == "Done" and row.get(SPRINT_ENDED) == s:
                     continue
                 entry = closeout_for(row, s)
                 if entry:
                     state = entry.get("Outcome")
                 elif row.get("Status") == "Done":
-                    state = "done in %s" % (row.get("Sprint Ended") or "?")
+                    state = "done in %s" % (row.get(SPRINT_ENDED) or "?")
                 elif row.get("Status") == "Cancelled":
                     state = "cancelled"
                 elif latest_held(data, row) != s:
@@ -1330,7 +1443,7 @@ def cmd_closeouts(args):
                 state = entry.get("Outcome")
             found.append({"scope": data.get("meta", {}).get("scope", path), "id": row.get("ID"),
                           "ref": "%s %s" % (row_ref(data, row["ID"]), row.get("Title", "")),
-                          "state": state, "hours": row.get("Estimated Effort (h)"),
+                          "state": state, "hours": row.get(ESTIMATE),
                           "entry": entry, "line": closeout_line(data, row, entry)})
     if args.json:
         print(json.dumps([{k: v for k, v in f.items() if k != "line"} for f in found], indent=2))
@@ -1382,7 +1495,7 @@ def kids_of(data):
     kids = {}
     for r in R.rows(data, ITEMS):
         if r.get("Parent") not in (None, "") and r.get("Status") != "Cancelled":
-            kids.setdefault(str(r.get("Parent")), []).append(r)
+            kids.setdefault(id_key(r.get("Parent")), []).append(r)
     return kids
 
 
@@ -1401,8 +1514,8 @@ def landed(row, kids):
     """When a row landed: its own Actual End, or a parent's latest child's."""
     if row.get("Status") == "Cancelled":
         return None
-    own = D.resolve(row.get("Actual End"))
-    below = kids.get(str(row.get("ID")))
+    own = D.resolve(row.get(ACTUAL_END))
+    below = kids.get(id_key(row.get("ID")))
     if own or not below:
         return own
     ends = [e for e in (landed(k, kids) for k in below) if e]
@@ -1415,12 +1528,12 @@ def planned(data, row, kids):
     it is committed to, which the roadmap draws it across anyway."""
     if row.get("Status") == "Cancelled":
         return None
-    below = kids.get(str(row.get("ID")))
+    below = kids.get(id_key(row.get("ID")))
     if below:
         ends = [e for e in (planned(data, k, kids) for k in below) if e]
         return latest_of(ends) if ends else None
     if row.get("Status") == "Done":
-        return D.resolve(row.get("Actual End")) or D.resolve(row.get("Planned End"))
+        return D.resolve(row.get(ACTUAL_END)) or D.resolve(row.get("Planned End"))
     own = D.resolve(row.get("Planned End"))
     if own:
         return own
@@ -1478,7 +1591,8 @@ def journey(data, rid):
         return None
     kids = kids_of(data)
     items = R.rows(data, ITEMS)
-    beneath = [r for r in items if str(r.get("ID")) in subtree_ids(items, row["ID"])
+    sub = subtree_ids(data, row["ID"])
+    beneath = [r for r in items if id_key(r.get("ID")) in sub
                and r.get("Status") != "Cancelled" and r.get("Milestone")]
     named = {r["Milestone"] for r in beneath}
     ms = [m for m in milestones(data) if m.get("ID") in named and m.get("Status") != "Dropped"]
@@ -1496,9 +1610,9 @@ def journey(data, rid):
         columns = [{"key": m["ID"], "label": m.get("Title", m["ID"]), "milestones": [states[m["ID"]]]}
                    for m in order]
     out = []
-    for child in sorted(kids.get(str(row["ID"]), []), key=lambda r: (str(r.get("Code") or ""), r["ID"])):
-        below = subtree_ids(items, child["ID"]) | {str(child["ID"])}
-        under = [r for r in beneath if str(r.get("ID")) in below]
+    for child in sorted(kids.get(id_key(row["ID"]), []), key=lambda r: (str(r.get("Code") or ""), r["ID"])):
+        below = subtree_ids(data, child["ID"]) | {id_key(child["ID"])}
+        under = [r for r in beneath if id_key(r.get("ID")) in below]
         cells = []
         for col in columns:
             ids = {m["id"] for m in col["milestones"]}
@@ -1517,13 +1631,13 @@ def journey(data, rid):
     return {"row": row["ID"], "title": row.get("Title", ""), "columns": columns, "rows": out}
 
 
-def apply_milestone(data, row, args, changed):
-    value = getattr(args, "milestone", None)
+def apply_milestone(data, row, edit, log):
+    value = edit.milestone
     if value is None:
         return
     if value == "":
         if row.pop("Milestone", None) is not None:
-            changed.append("Milestone cleared")
+            log.change("Milestone cleared")
         return
     m = find_milestone(data, value)
     if m is None:
@@ -1532,7 +1646,7 @@ def apply_milestone(data, row, args, changed):
     if m.get("Status") == "Dropped":
         sys.exit("Milestone %s was dropped; a row cannot reach it." % value)
     row["Milestone"] = value
-    changed.append("Milestone=%s" % value)
+    log.change("Milestone=%s" % value)
 
 
 def reached_now(data, row, was):
@@ -1566,7 +1680,7 @@ def cmd_milestone(args):
     if action == "add":
         check_stage(data, args.stage)
         nums = [int(MILESTONE_ID.match(m["ID"]).group(1)) for m in milestones(data)
-                if MILESTONE_ID.match(str(m.get("ID")))]
+                if MILESTONE_ID.match(id_key(m.get("ID")))]
         m = {"ID": "M%d" % (max(nums) + 1 if nums else 1), "Title": args.title}
         if args.stage:
             m["Stage"] = args.stage
@@ -1575,7 +1689,7 @@ def cmd_milestone(args):
             m["Baseline"] = args.baseline
         if args.description:
             m["Description"] = args.description
-        R.rows(data, MILESTONES).append(m)
+        R.add_row(data, MILESTONES, m)
         return finish(args, data, "Added milestone %s  %s%s%s\n  Rows reach it with: wbs.py set --id <n> --milestone %s"
                       % (m["ID"], m["Title"], " | %s" % args.stage if args.stage else "",
                          " | baseline %s" % args.baseline if args.baseline else "", m["ID"]))
@@ -1695,7 +1809,7 @@ def cmd_categories(args):
     if not args.names:
         print("Categories: %s" % (", ".join(vocabs.get("category") or []) or "none set (Category is free text)"))
         return 0
-    lost = sorted({str(r.get("ID")) for r in data.get(ITEMS, [])
+    lost = sorted({id_key(r.get("ID")) for r in data.get(ITEMS, [])
                    if r.get("Category") and r["Category"] not in args.names}, key=int)
     if lost:
         sys.exit("Rows %s have a category the new list drops. Move them first "
@@ -1743,23 +1857,14 @@ def cmd_check(args):
 
     for row in items:
         rid = row.get("ID")
-        for field, vocab in (("Type", "type"), ("Class", "class"),
-                             ("Nature", "nature"),
-                             ("Delivers", "delivers"), ("Status", "status"),
-                             ("Priority", "priority"), ("Category", "category"),
-                             ("Key Deliverable", "key deliverable")):
-            value = row.get(field)
-            allowed = vocabulary(data, vocab)
-            if value and allowed and value not in allowed:
-                errors.append("item %s: %s=%r not in vocabulary" % (rid, field, value))
+        # The field rules a write is held to, read from the same place.
+        problems = row_problems(data, row)
+        errors.extend("item %s: %s" % (rid, p) for p in problems)
 
         parent = row.get("Parent")
         if parent not in (None, ""):
-            if find(data, parent) is None:
-                errors.append("item %s: Parent %s does not exist" % (rid, parent))
-            elif str(rid) in ancestors(data, parent):
-                errors.append("item %s: Parent %s closes a cycle" % (rid, parent))
-            elif row.get("Status") not in CLOSED and find(data, parent).get("Status") in CLOSED:
+            above = find(data, parent)
+            if above is not None and not any(p.startswith("Parent ") for p in problems)                     and row.get("Status") not in CLOSED and above.get("Status") in CLOSED:
                 warnings.append("item %s: open under closed item %s - reopen %s or move %s"
                                 % (rid, parent, parent, rid))
         elif row.get("Type") not in DELIVERABLE_LEVELS and row.get("Type"):
@@ -1776,9 +1881,6 @@ def cmd_check(args):
                             "The children are the estimate now; the parent's is the original"
                             % (rid, own, total, why))
 
-        if row.get("Key Deliverable") == "Y" and row.get("Type") not in DELIVERABLE_LEVELS:
-            errors.append("item %s: Key Deliverable=Y on a %s"
-                          % (rid, row.get("Type") or "row with no Type"))
         if not row.get("Type"):
             warnings.append("item %s: no Type" % rid)
 
@@ -1791,10 +1893,10 @@ def cmd_check(args):
                               "row supersedes it" % (rid, horizon, row.get("Status")))
             # A closed-out row is no longer live in its sprint: a parked one
             # may be groomed Next again.
-            if row.get("Sprint Planned") and not closed_out(data, row):
+            if row.get(SPRINT_PLANNED) and not closed_out(data, row):
                 errors.append("item %s: Horizon=%s and Sprint Planned=%s - a "
                               "commitment supersedes an intention"
-                              % (rid, horizon, row.get("Sprint Planned")))
+                              % (rid, horizon, row.get(SPRINT_PLANNED)))
 
         # Sprint fields hold calendar IDs and nothing else. Silent until the
         # register has a calendar: with no sprints imported there is nothing
@@ -1812,7 +1914,7 @@ def cmd_check(args):
             if known_sprints and value not in known_sprints:
                 errors.append("item %s: %s holds %r, not a sprint in the calendar"
                               % (rid, CARRIED, value))
-            if value == row.get("Sprint Planned"):
+            if value == row.get(SPRINT_PLANNED):
                 errors.append("item %s: %s repeats Sprint Planned %s"
                               % (rid, CARRIED, value))
         raw = row.get(CLOSEOUTS)
@@ -1849,18 +1951,18 @@ def cmd_check(args):
                 resolved[field] = got
 
         status = row.get("Status")
-        if row.get("Actual End") and status not in ("Done", "Cancelled"):
+        if row.get(ACTUAL_END) and status not in ("Done", "Cancelled"):
             errors.append("item %s: Actual End is set but Status is %r"
                           % (rid, status or "unset"))
-        if row.get("Actual Start") and status in ("Not Started", "Portfolio Backlog",
+        if row.get(ACTUAL_START) and status in ("Not Started", "Portfolio Backlog",
                                                   "Funnel"):
             errors.append("item %s: Actual Start is set but Status is %r"
                           % (rid, status))
         gone = closed_out(data, row)
-        if status in UNCOMMITTED and (row.get("Sprint Planned") or carried(row)) and not gone:
+        if status in UNCOMMITTED and (row.get(SPRINT_PLANNED) or carried(row)) and not gone:
             warnings.append("item %s: committed to %s but Status is %r - a "
                             "commitment means Not Started"
-                            % (rid, (carried(row) or [row.get("Sprint Planned")])[-1],
+                            % (rid, (carried(row) or [row.get(SPRINT_PLANNED)])[-1],
                                status))
         # The close-out decides where each unfinished row goes. An open row
         # still live in a sprint that has ended was not looked at.
@@ -1874,12 +1976,13 @@ def cmd_check(args):
         # A committed parent counts as an item and takes its hours
         # from its children in the sprint, so with none of them there the
         # work that finishes it is not named - a refinement gap.
-        latest = (carried(row) or [row.get("Sprint Planned")])[-1]
+        latest = (carried(row) or [row.get(SPRINT_PLANNED)])[-1]
         if latest and status not in CLOSED and has_children(data, rid) and not gone:
-            below = [r for r in items if str(r.get("ID")) in subtree_ids(items, rid)
+            sub = subtree_ids(data, rid)        # once, not once per row it is tested against
+            below = [r for r in items if id_key(r.get("ID")) in sub
                      and r.get("Status") != "Cancelled"]
-            if not any(committed_to(r, latest) or latest in (r.get("Sprint Added"),
-                                                             r.get("Sprint Ended"))
+            if not any(committed_to(r, latest) or latest in (r.get(SPRINT_ADDED),
+                                                             r.get(SPRINT_ENDED))
                        for r in below):
                 warnings.append("item %s: committed to %s with none of its children "
                                 "in it - commit the remaining work under it"
@@ -1891,10 +1994,10 @@ def cmd_check(args):
                             "break it down, or drop it out loud"
                             % (rid, len(carried(row)), ", ".join(carried(row))))
         if not has_children(data, rid):
-            if status == "Done" and not row.get("Actual End"):
+            if status == "Done" and not row.get(ACTUAL_END):
                 warnings.append("item %s: Done with no Actual End - the "
                                 "roadmap cannot place it" % rid)
-            if status == "Implementing" and not row.get("Actual Start"):
+            if status == "Implementing" and not row.get(ACTUAL_START):
                 warnings.append("item %s: Implementing with no Actual Start"
                                 % rid)
         for start_field, end_field in C.DATE_PAIRS:
@@ -1915,7 +2018,7 @@ def cmd_check(args):
         # Usually a stale field rather than a mistake, so a warning (R22).
         # A closed-out row has moved on from the sprint it was planned into.
         planned = resolved.get("Planned End")
-        sprint_id = row.get("Sprint Planned")
+        sprint_id = row.get(SPRINT_PLANNED)
         if planned and sprint_id and sprint_id in sprint_window and not closeouts(row):
             window = sprint_window[sprint_id]
             if window[1] and (planned["end"] < window[0] or planned["start"] > window[1]):
@@ -1941,9 +2044,9 @@ def cmd_check(args):
     # closed by hand-edit - or before the register adopted the rule.
     rule_from = ((data.get("meta") or {}).get("settings") or {}).get("closure_notes_from")
     def closed_since_rule(r):
-        ended = D.resolve(r.get("Actual End"))
+        ended = D.resolve(r.get(ACTUAL_END))
         return bool(ended) and (not rule_from or ended["start"] >= rule_from)
-    unnoted = [str(r.get("ID")) for r in items
+    unnoted = [id_key(r.get("ID")) for r in items
                if r.get("Status") in HORIZON_CLEARS_ON and closed_since_rule(r)
                and not CLOSURE_MARK.search(r.get("Comments") or "")]
     if unnoted:
@@ -2017,10 +2120,10 @@ def cmd_migrate(args):
     # 45 went stale unnoticed - a field nothing validates cannot rot loudly.
     # Closing the row settles the question, so those are dropped, not moved.
     for row in items:
-        horizon = row.get("Sprint Planned")
+        horizon = row.get(SPRINT_PLANNED)
         if horizon not in ("Next", "Future"):
             continue
-        del row["Sprint Planned"]
+        del row[SPRINT_PLANNED]
         if row.get("Status") in HORIZON_CLEARS_ON:
             notes.append("item %s: Sprint Planned=%s dropped - row is %s"
                          % (row.get("ID"), horizon, row.get("Status")))
@@ -2034,7 +2137,7 @@ def cmd_migrate(args):
     # when it shipped - the duplication the three-axis Type work removed.
     for row in items:
         for old_field, new_field in (("Planned Release", "Planned End"),
-                                     ("Released On", "Actual End")):
+                                     ("Released On", ACTUAL_END)):
             if old_field not in row:
                 continue
             value = row.pop(old_field)
@@ -2068,6 +2171,7 @@ def cmd_migrate(args):
             row["Parent"] = parent["ID"]
             notes.append("item %s: Parent <- %s (from Code %s)"
                          % (row.get("ID"), parent["ID"], code))
+    reindex(data)                     # Parent rewritten in place: the size cannot show it
 
     settings = data.setdefault("meta", {}).setdefault("settings", {})
     vocabs = settings.setdefault("vocabularies", {})
@@ -2184,7 +2288,7 @@ def cmd_rebaseline(args):
 
 def parent_ids(rows):
     """IDs (as strings) of the rows with a live child among `rows`."""
-    return {str(r.get("Parent")) for r in rows
+    return {id_key(r.get("Parent")) for r in rows
             if r.get("Parent") not in (None, "") and r.get("Status") != "Cancelled"}
 
 
@@ -2196,18 +2300,18 @@ def hours(rows, parents=frozenset()):
     its children's there, already counted as leaves. It still counts as an
     item - committing it is the promise that the deliverable lands.
     """
-    return round(sum(r.get("Estimated Effort (h)") or 0 for r in rows
-                     if str(r.get("ID")) not in parents), 2)
+    return round(sum(r.get(ESTIMATE) or 0 for r in rows
+                     if id_key(r.get("ID")) not in parents), 2)
 
 
 def estimated(rows, parents=frozenset()):
     """The leaves among `rows` that carry an estimate; a parent needs none."""
     return [r for r in rows
-            if str(r.get("ID")) not in parents and r.get("Estimated Effort (h)")]
+            if id_key(r.get("ID")) not in parents and r.get(ESTIMATE)]
 
 
 def leaf_count(rows, parents):
-    return sum(1 for r in rows if str(r.get("ID")) not in parents)
+    return sum(1 for r in rows if id_key(r.get("ID")) not in parents)
 
 
 def cycle_days(row):
@@ -2217,7 +2321,7 @@ def cycle_days(row):
     equivalent. Uses each date's own resolved span, so a month-precision
     actual measures from the start of that month, not a guessed day in it.
     """
-    began, ended = D.resolve(row.get("Actual Start")), D.resolve(row.get("Actual End"))
+    began, ended = D.resolve(row.get(ACTUAL_START)), D.resolve(row.get(ACTUAL_END))
     if not began or not ended:
         return None
     return (date.fromisoformat(ended["end"]) - date.fromisoformat(began["start"])).days
@@ -2232,9 +2336,9 @@ def sprint_populations(rows, sprint):
     `metrics` leaves Cancelled out, the board keeps them for its toggle.
     """
     committed = [r for r in rows if committed_to(r, sprint)]
-    pulled = [r for r in rows if r.get("Sprint Added") == sprint
+    pulled = [r for r in rows if r.get(SPRINT_ADDED) == sprint
               and not committed_to(r, sprint)]
-    delivered = [r for r in rows if r.get("Sprint Ended") == sprint
+    delivered = [r for r in rows if r.get(SPRINT_ENDED) == sprint
                  and r.get("Status") == "Done"]
     return committed, pulled, delivered
 
@@ -2269,41 +2373,41 @@ def sprint_board(rows, sprint):
     kids = {}
     for r in rows:
         if r.get("Status") != "Cancelled" and r.get("Parent") not in (None, ""):
-            kids.setdefault(str(r.get("Parent")), []).append(r)
+            kids.setdefault(id_key(r.get("Parent")), []).append(r)
 
     def card_hours(rid):
         if str(rid) not in kids:
-            return by_id[rid].get("Estimated Effort (h)")
+            return by_id[rid].get(ESTIMATE)
         total, stack, seen = 0, list(kids[str(rid)]), set()
         while stack:
             r = stack.pop()
-            if str(r.get("ID")) in seen:
+            if id_key(r.get("ID")) in seen:
                 continue
-            seen.add(str(r.get("ID")))
-            if str(r.get("ID")) in kids:
-                stack.extend(kids[str(r.get("ID"))])
+            seen.add(id_key(r.get("ID")))
+            if id_key(r.get("ID")) in kids:
+                stack.extend(kids[id_key(r.get("ID"))])
             elif r.get("ID") in role:
-                total += r.get("Estimated Effort (h)") or 0
+                total += r.get(ESTIMATE) or 0
         return round(total, 2)
 
     kids = {}
     for r in rows:
         if r.get("Status") != "Cancelled" and r.get("Parent") not in (None, ""):
-            kids.setdefault(str(r.get("Parent")), []).append(r)
+            kids.setdefault(id_key(r.get("Parent")), []).append(r)
 
     def card_hours(rid):
-        if str(rid) not in kids:
-            return by_id[rid].get("Estimated Effort (h)")
-        total, stack, seen = 0, list(kids[str(rid)]), set()
+        if id_key(rid) not in kids:
+            return by_id[rid].get(ESTIMATE)
+        total, stack, seen = 0, list(kids[id_key(rid)]), set()
         while stack:
             r = stack.pop()
-            if str(r.get("ID")) in seen:
+            if id_key(r.get("ID")) in seen:
                 continue
-            seen.add(str(r.get("ID")))
-            if str(r.get("ID")) in kids:
-                stack.extend(kids[str(r.get("ID"))])
+            seen.add(id_key(r.get("ID")))
+            if id_key(r.get("ID")) in kids:
+                stack.extend(kids[id_key(r.get("ID"))])
             elif r.get("ID") in role:
-                total += r.get("Estimated Effort (h)") or 0
+                total += r.get(ESTIMATE) or 0
         return round(total, 2)
 
     cards = []
@@ -2323,7 +2427,7 @@ def sprint_board(rows, sprint):
             lane = chain[hit].get("ID") if hit is not None else None
             path = [a.get("Title", "") for a in reversed(chain[:hit])] if hit else []
         cards.append({"id": rid, "role": how, "lane": lane, "path": path,
-                      "hours": card_hours(rid), "parent": str(rid) in kids})
+                      "hours": card_hours(rid), "parent": id_key(rid) in kids})
     return cards
 
 
@@ -2646,7 +2750,7 @@ def cmd_deliverables(args):
                 todo.extend(kids.get(r.get("ID"), []))
             return out
 
-        open_kd = [r for r in items if str(r.get("Key Deliverable") or "").upper() == "Y"
+        open_kd = [r for r in items if str(r.get(KEY_DELIVERABLE) or "").upper() == "Y"
                    and r.get("Status") not in ("Done", "Cancelled")]
         if not open_kd:
             continue
@@ -2736,7 +2840,7 @@ def cmd_refined(args):
     reports what is absent.
     """
     data = R.load(args.register)
-    rows = {str(r.get("ID")): r for r in R.rows(data, ITEMS)}
+    rows = {id_key(r.get("ID")): r for r in R.rows(data, ITEMS)}
     wanted = [i.strip() for i in args.ids.split(",") if i.strip()]
 
     # Open RAID items bearing on a candidate. The reference lives on the RAID
@@ -2794,9 +2898,9 @@ def cmd_refined(args):
             gaps.append("no description (no problem stated)")
         elif len(description) < THIN_DESCRIPTION:
             gaps.append("description too thin to state a problem")
-        if not str(row.get("Acceptance Criteria") or "").strip():
+        if not str(row.get(ACCEPTANCE) or "").strip():
             gaps.append("no acceptance criteria")
-        below = subtree_ids(list(rows.values()), rid)
+        below = subtree_ids(data, rid)
         if below:
             # A parent takes its hours from its children in the
             # sprint, so it needs no estimate of its own - it needs the work
@@ -2806,7 +2910,7 @@ def cmd_refined(args):
                 gaps.append("no open work under it (close it, or add what finishes it)")
             elif not open_below & set(wanted):
                 gaps.append("none of its open work is a candidate (name what finishes it)")
-        elif not row.get("Estimated Effort (h)"):
+        elif not row.get(ESTIMATE):
             gaps.append("no estimate")
         if row.get("Parent") in (None, ""):
             gaps.append("no parent")
@@ -2970,14 +3074,14 @@ def cmd_pullins(args):
     for path, data in regs:
         code = scope_code(data)
         for row in R.rows(data, ITEMS):
-            if row.get("Sprint Added") != sprint or row.get("Status") == "Cancelled":
+            if row.get(SPRINT_ADDED) != sprint or row.get("Status") == "Cancelled":
                 continue
             cur, seen, hit = row, set(), False
-            while cur is not None and str(cur.get("ID")) not in seen:
+            while cur is not None and id_key(cur.get("ID")) not in seen:
                 if named and (code, int(cur["ID"])) in named:
                     hit = True
                     break
-                seen.add(str(cur.get("ID")))
+                seen.add(id_key(cur.get("ID")))
                 cur = find(data, cur.get("Parent")) if cur.get("Parent") is not None else None
             if not hit:
                 effect = re.search(r"effect:\s*([^.\n]+)", row.get("Comments") or "")
