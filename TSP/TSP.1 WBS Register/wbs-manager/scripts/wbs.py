@@ -393,7 +393,8 @@ def log_schedule(data, item_id, field, before, after, reason):
 # and the advice given, apart, and prints them as one list in order.
 
 class Edit(object):
-    FIELDS = ("status", "closure", "reopen", "reason", "milestone", "sprint_carried",
+    FIELDS = ("status", "closure", "reopen", "reason", "milestone", "release", "release_out",
+              "sprint_carried",
               "reopen_parent", "in_sprint", "later", "pulled_in", "outside_sprint",
               "register") + tuple(d for d, _ in DATE_ARGS) + tuple(d for d, _ in SPRINT_ARGS)
 
@@ -973,6 +974,7 @@ def cmd_add(args):
     apply_dates(data, row, edit, created)
     apply_sprints(data, row, edit, created)
     apply_milestone(data, row, edit, created)
+    apply_release(data, row, edit, created, "Item")
     commit_status(data, row, edit, created)
     # A row added straight into Implementing or Done takes the same stamps a
     # status change does - adding is just the first write of that status.
@@ -1056,6 +1058,7 @@ def cmd_set(args):
     apply_dates(data, row, edit, changed)
     apply_sprints(data, row, edit, changed)
     apply_milestone(data, row, edit, changed)
+    apply_release(data, row, edit, changed, "Item")
     commit_status(data, row, edit, changed)
     apply_closure(data, row, edit, changed)
     apply_reopen(data, row, edit, changed)
@@ -1645,6 +1648,15 @@ def apply_milestone(data, row, edit, log):
                  % (value, ", ".join(x["ID"] for x in milestones(data)) or "none - wbs.py milestone add"))
     if m.get("Status") == "Dropped":
         sys.exit("Milestone %s was dropped; a row cannot reach it." % value)
+    # A milestone is the only owner of its rows' release scope, so a
+    # row bringing a scope of its own would hold a second answer.
+    own = [f for f in (RELEASE, RELEASE_OUT) if row.get(f)] if edit.release is None \
+        and edit.release_out is None else []
+    if own:
+        sys.exit("Item %s has its own %s. A row naming a milestone takes its release scope "
+                 "from the milestone: set it there (wbs.py milestone set --id %s --release ...), "
+                 "then clear the row's (--release '' / --release-out '' --reason ...)."
+                 % (row.get("ID"), " and ".join(own), value))
     row["Milestone"] = value
     log.change("Milestone=%s" % value)
 
@@ -1721,6 +1733,11 @@ def cmd_milestone(args):
             check_date("Baseline", args.baseline)
             m["Baseline"] = args.baseline
             changed.append("Baseline=%s" % args.baseline)
+        # The milestone decides its rows' release scope.
+        scoped = Log()
+        apply_release(data, m, Edit(release=args.release, release_out=args.release_out,
+                                    reason=args.reason), scoped, "Milestone")
+        changed.extend(scoped.changes())
         if not changed:
             sys.exit("Nothing to change.")
     elif action == "rebaseline":
@@ -1783,6 +1800,416 @@ def cmd_stages(args):
                  "those milestones first." % ", ".join(lost))
     vocabs["stage"] = list(args.names)
     return finish(args, data, "Stages, in order: %s" % ", ".join(args.names))
+
+
+# Releases: a scope commitment beside the WBS, not
+# a schedule. Rows and milestones record a decision per release - in it
+# (Release, one) or out of it (Release Out, a list, each with why) - and every
+# other answer is derived: a row naming a milestone is decided by the milestone
+# alone; any other row by itself, then its parent, up the tree. For a release
+# a row reads In, Moved (out of it, in another), Deferred (out of it, in none)
+# or Undecided; a row decided into another release is not in its view at all.
+# Counts run over the level scope is decided at: Features, and Deliverables
+# with no Feature beneath them.
+
+RELEASES = "releases"
+RELEASE_ID = re.compile(r"^R(\d+)$")
+RELEASE = "Release"
+RELEASE_OUT = "Release Out"
+SCOPE_STATES = ("in", "moved", "deferred", "undecided")
+UNDECIDED_WINDOW_DAYS = 14
+
+
+def releases(data):
+    return R.rows(data, RELEASES) if RELEASES in data else []
+
+
+def find_release(data, rid):
+    return next((r for r in releases(data) if r.get("ID") == rid), None)
+
+
+def release_outs(thing):
+    outs = thing.get(RELEASE_OUT)
+    return outs if isinstance(outs, list) else []
+
+
+def decision(thing, rid):
+    """What a row or milestone itself says about release rid: 'in', 'out',
+    ('elsewhere', R) when it is in another release, or None."""
+    if any(o.get("Release") == rid for o in release_outs(thing)):
+        return "out"
+    if thing.get(RELEASE) == rid:
+        return "in"
+    if thing.get(RELEASE):
+        return "elsewhere"
+    return None
+
+
+def scope_walk(data, row):
+    """The things that may decide a row's scope, nearest first, each with its
+    source: the row (or its milestone), then each parent (or its milestone).
+    The walk ends at the first milestone: a milestone answers alone."""
+    cur, seen, first = row, set(), True
+    while cur is not None and id_key(cur.get("ID")) not in seen:
+        seen.add(id_key(cur.get("ID")))
+        mid = cur.get("Milestone")
+        m = find_milestone(data, mid) if mid else None
+        if m is not None:
+            yield m, ({"kind": "via", "milestone": mid} if first else
+                      {"kind": "from", "id": cur.get("ID"), "milestone": mid})
+            return
+        yield cur, ({"kind": "own"} if first else {"kind": "from", "id": cur.get("ID")})
+        parent = cur.get("Parent")
+        cur = find(data, parent) if parent not in (None, "") else None
+        first = False
+
+
+def home_release(data, row):
+    """The release a row is in, if any: the nearest Release on its walk that
+    no nearer thing was decided out of."""
+    outs = set()
+    for thing, _src in scope_walk(data, row):
+        if thing.get(RELEASE):
+            return None if thing[RELEASE] in outs else thing[RELEASE]
+        outs |= {o.get("Release") for o in release_outs(thing)}
+    return None
+
+
+def release_scope(data, row, rid):
+    """A row's scope for release rid: {'state', 'source', 'home'}. State is
+    'in', 'moved', 'deferred', 'undecided', or None when the row was decided
+    into another release and so is not in rid's view."""
+    said, source, last, outs = None, None, None, set()
+    for thing, src in scope_walk(data, row):
+        last = src
+        said = decision(thing, rid)
+        # A parent's release no longer speaks for a row decided out of it.
+        if said == "elsewhere" and thing.get(RELEASE) in outs:
+            said = None
+        if said:
+            source = src
+            break
+        outs |= {o.get("Release") for o in release_outs(thing)}
+    home = home_release(data, row)
+    if said == "in":
+        state = "in"
+    elif said == "out":
+        state = "moved" if home and home != rid else "deferred"
+    elif said == "elsewhere":
+        state = None
+    else:
+        state, source = "undecided", (last if last and last.get("milestone") else None)
+    return {"state": state, "source": source, "home": home}
+
+
+def source_text(source):
+    if not source:
+        return ""
+    if source["kind"] == "own":
+        return "own"
+    if source["kind"] == "via":
+        return "via %s" % source["milestone"]
+    if source.get("milestone"):
+        return "from ID %s via %s" % (source["id"], source["milestone"])
+    return "from ID %s" % source["id"]
+
+
+def scope_label(data, row, rid):
+    """How a row reads for a release: 'R1', 'R1 - Moved · R2', 'R1 - Deferred',
+    'R1 - Undecided'; None when it is not in R1's view."""
+    s = release_scope(data, row, rid)
+    if s["state"] is None:
+        return None
+    if s["state"] == "in":
+        return rid
+    if s["state"] == "moved":
+        return "%s - Moved · %s" % (rid, s["home"])
+    return "%s - %s" % (rid, s["state"].capitalize())
+
+
+def in_pool(data, row):
+    """The level scope is decided at: Product Features, and Product
+    Deliverables with no Feature beneath them. Cancelled rows are not counted."""
+    if row.get("Status") == "Cancelled" or row.get("Class", "Product") != "Product":
+        return False
+    if row.get("Type") == "Feature":
+        return True
+    if row.get("Type") != "Deliverable":
+        return False
+    sub = subtree_ids(data, row["ID"])
+    return not any(r.get("Type") == "Feature" and id_key(r.get("ID")) in sub
+                   for r in R.rows(data, ITEMS))
+
+
+def release_counts(data, rid, rows=None):
+    """Per state, the pool rows (and how many of the In ones are Done)."""
+    rows = rows if rows is not None else [r for r in R.rows(data, ITEMS) if in_pool(data, r)]
+    out = {s: [] for s in SCOPE_STATES}
+    for r in rows:
+        st = release_scope(data, r, rid)["state"]
+        if st == "undecided" and r.get("Status") in CLOSED:
+            continue                    # a row already closed is not a decision to make
+        if st:
+            out[st].append(r["ID"])
+    done = [i for i in out["in"] if (find(data, i) or {}).get("Status") == "Done"]
+    return out, done
+
+
+def counts_text(counts, done=None):
+    parts = ["%d %s" % (len(counts[s]), s) for s in SCOPE_STATES]
+    if done:
+        parts[0] += " (%d done)" % len(done)
+    return ", ".join(parts)
+
+
+def release_state(data, rel, kids=None):
+    """A release as derived from its In rows: its plan, and on plan or late
+    against its baseline; shipped and dropped are recorded, not derived."""
+    kids = kids if kids is not None else kids_of(data)
+    rid = rel.get("ID")
+    base = D.resolve(rel.get("Baseline"))
+    pool = [r for r in R.rows(data, ITEMS) if in_pool(data, r)]
+    counts, done = release_counts(data, rid, pool)
+    st = {"id": rid, "title": rel.get("Title", ""), "baseline": base["text"] if base else None,
+          "status": rel.get("Status") or "Planned", "shipped_on": rel.get("Shipped On"),
+          "plan": None, "against": None, "counts": counts, "done": done}
+    if st["status"] == "Planned":
+        ends = [e for e in (planned(data, find(data, i), kids) for i in counts["in"]) if e]
+        plan = latest_of(ends) if ends else None
+        st.update(plan=plan["text"] if plan else None, against=against(base, plan))
+        if base and base["end"] < date.today().isoformat():
+            st["against"] = "late"
+    elif st["status"] == "Shipped":
+        st["against"] = against(base, D.resolve(rel.get("Shipped On")))
+    return st
+
+
+def next_release(data):
+    """The planned release due first (by baseline; those without one last)."""
+    live = [r for r in releases(data) if not r.get("Status")]
+    if not live:
+        return None
+    return min(live, key=lambda r: ((D.resolve(r.get("Baseline")) or {}).get("end") or "9999",
+                                    int(RELEASE_ID.match(r["ID"]).group(1))
+                                    if RELEASE_ID.match(str(r.get("ID"))) else 0))
+
+
+def check_release(data, rid, what):
+    rel = find_release(data, rid)
+    if rel is None:
+        sys.exit("%r is not a release in this register.\n  known: %s"
+                 % (rid, ", ".join(r["ID"] for r in releases(data)) or "none - wbs.py release add"))
+    if rel.get("Status") and what == "in":
+        sys.exit("Release %s is %s; nothing more goes into it." % (rid, rel["Status"].lower()))
+    return rel
+
+
+def apply_release(data, thing, edit, log, label):
+    """Record a scope decision on a row or a milestone. Out takes a reason, and
+    so does every change that undoes an earlier decision, so a Moved row
+    always says why. The why goes into the thing's notes."""
+    if edit.release is None and edit.release_out is None:
+        return
+    if label == "Item" and thing.get("Milestone") and (edit.release or edit.release_out):
+        sys.exit("Item %s names milestone %s, which decides its release scope: "
+                 "wbs.py milestone set --id %s --release ... / --release-out ... --reason \"...\""
+                 % (thing.get("ID"), thing["Milestone"], thing["Milestone"]))
+    reason = (edit.reason or "").strip()
+
+    def need_reason(why):
+        if not reason:
+            sys.exit("%s %s: %s needs --reason, the record of why." % (label, thing.get("ID"), why))
+
+    outs = list(release_outs(thing))
+    if edit.release_out is not None:
+        if edit.release_out == "":
+            if outs:
+                need_reason("clearing its Release Out decisions")
+                thing.pop(RELEASE_OUT, None)
+                add_note(thing, "Release Out cleared (was out of %s): %s"
+                         % (", ".join(o.get("Release", "?") for o in outs), reason), "Release scope")
+                log.change("Release Out cleared")
+                outs = []
+        else:
+            rid = edit.release_out
+            check_release(data, rid, "out")
+            if any(o.get("Release") == rid for o in outs):
+                sys.exit("%s %s is already out of %s." % (label, thing.get("ID"), rid))
+            need_reason("out of %s" % rid)
+            outs.append({"Release": rid, "Reason": one_paragraph(reason), "On": date.today().isoformat()})
+            thing[RELEASE_OUT] = outs
+            if thing.get(RELEASE) == rid:
+                thing.pop(RELEASE)
+            add_note(thing, "Out of %s: %s" % (rid, reason), "Release scope")
+            log.change("out of %s" % rid)
+    if edit.release is not None:
+        before = thing.get(RELEASE)
+        if edit.release == "":
+            if before:
+                need_reason("clearing Release %s" % before)
+                thing.pop(RELEASE)
+                add_note(thing, "Release %s cleared: %s" % (before, reason), "Release scope")
+                log.change("Release cleared")
+        elif edit.release != before:
+            rid = edit.release
+            check_release(data, rid, "in")
+            if before:
+                # Moving between releases is deciding out of the first one.
+                need_reason("moving from %s to %s" % (before, rid))
+                outs.append({"Release": before, "Reason": one_paragraph(reason),
+                             "On": date.today().isoformat()})
+                add_note(thing, "Moved from %s to %s: %s" % (before, rid, reason), "Release scope")
+                log.change("out of %s" % before)
+            if any(o.get("Release") == rid for o in outs):
+                need_reason("back into %s after it was decided out" % rid)
+                outs = [o for o in outs if o.get("Release") != rid]
+                add_note(thing, "Back into %s: %s" % (rid, reason), "Release scope")
+            if outs:
+                thing[RELEASE_OUT] = outs
+            else:
+                thing.pop(RELEASE_OUT, None)
+            thing[RELEASE] = rid
+            log.change("Release=%s" % rid)
+
+
+def cmd_release(args):
+    data = R.load(args.register)
+    data.setdefault(RELEASES, [])
+    action = args.release_command
+    if action == "add":
+        nums = [int(RELEASE_ID.match(r["ID"]).group(1)) for r in releases(data)
+                if RELEASE_ID.match(id_key(r.get("ID")))]
+        rel = {"ID": "R%d" % (max(nums) + 1 if nums else 1), "Title": args.title}
+        if args.baseline:
+            check_date("Baseline", args.baseline)
+            rel["Baseline"] = args.baseline
+        if args.description:
+            rel["Description"] = args.description
+        R.add_row(data, RELEASES, rel)
+        return finish(args, data, "Added release %s  %s%s\n  Rows and milestones go into it with "
+                      "--release %s; out of it with --release-out %s --reason \"...\""
+                      % (rel["ID"], rel["Title"], " | baseline %s" % args.baseline if args.baseline else "",
+                         rel["ID"], rel["ID"]))
+    rel = find_release(data, args.id)
+    if rel is None:
+        sys.exit("No release %s." % args.id)
+    changed = []
+    if action == "set":
+        if args.title:
+            rel["Title"] = args.title
+            changed.append("Title=%s" % args.title)
+        if args.description is not None:
+            rel["Description"] = args.description
+            changed.append("Description set")
+        if args.baseline:
+            if rel.get("Baseline"):
+                sys.exit("Release %s has a baseline (%s). Moving it is: wbs.py release rebaseline "
+                         "--id %s --baseline <date> --reason \"...\"" % (rel["ID"], rel["Baseline"], rel["ID"]))
+            check_date("Baseline", args.baseline)
+            rel["Baseline"] = args.baseline
+            changed.append("Baseline=%s" % args.baseline)
+        if not changed:
+            sys.exit("Nothing to change.")
+    elif action == "rebaseline":
+        if not (args.reason or "").strip():
+            sys.exit("Moving a baseline needs --reason: the record of why.")
+        check_date("Baseline", args.baseline)
+        before = rel.get("Baseline")
+        rel["Baseline"] = args.baseline
+        log_schedule(data, rel["ID"], "Baseline", before, args.baseline, args.reason)
+        changed.append("Baseline %s -> %s (logged)" % (before or "none", args.baseline))
+    elif action == "note":
+        title = (args.title or "").strip()
+        if ":" in title or "\n" in title:
+            sys.exit("A note's title is one line with no colon.")
+        add_note(rel, args.text, title)
+        changed.append("note added")
+    elif action == "ship":
+        if rel.get("Status"):
+            sys.exit("Release %s is already %s." % (rel["ID"], rel["Status"].lower()))
+        # Like the sprint close-out: every open row still in the release is
+        # decided before it ships - moved to a later one, or out.
+        still = [r for r in R.rows(data, ITEMS) if r.get("Status") not in CLOSED
+                 and release_scope(data, r, rel["ID"])["state"] == "in"]
+        if still:
+            lines = ["  %s %s (%s)" % (r["ID"], r.get("Title", ""),
+                                       source_text(release_scope(data, r, rel["ID"])["source"]))
+                     for r in still]
+            sys.exit("Release %s has %d open row(s) still in it. Decide each where its scope is set "
+                     "(own, or the row or milestone named), then ship:\n%s\n"
+                     "  move:  wbs.py set --id N --release R<later> --reason \"...\"\n"
+                     "  out:   wbs.py set --id N --release-out %s --reason \"...\""
+                     % (rel["ID"], len(still), "\n".join(lines), rel["ID"]))
+        on = args.on or today_text()
+        check_date("Shipped On", on)
+        rel["Status"] = "Shipped"
+        rel["Shipped On"] = on
+        changed.append("shipped %s" % on)
+    elif action == "drop":
+        if not (args.closure or "").strip():
+            sys.exit("Dropping a release needs --closure: why, and where its scope went.")
+        rel["Status"] = "Dropped"
+        rel["Comments"] = ("Closure %s (Dropped): %s\n\n%s" % (today_text(), one_paragraph(args.closure),
+                                                              rel.get("Comments") or "")).strip()
+        named = [str(t.get("ID")) for t in R.rows(data, ITEMS) + milestones(data)
+                 if t.get(RELEASE) == rel["ID"] and t.get("Status") not in CLOSED + ("Dropped",)]
+        changed.append("dropped" + ("; still in it: %s - move them, or clear them with a reason"
+                                    % ", ".join(named) if named else ""))
+    return finish(args, data, "Release %s: %s" % (rel["ID"], ", ".join(changed)))
+
+
+def cmd_releases(args):
+    data = R.load(args.register)
+    kids = kids_of(data)
+    states = [release_state(data, r, kids) for r in releases(data)]
+    if args.json:
+        print(json.dumps(states, indent=2))
+        return 0
+    if not states:
+        print("No releases yet. Add one: wbs.py release add <register> \"Title\" [--baseline DATE]")
+        return 0
+    for s in states:
+        when = ("shipped %s" % s["shipped_on"] if s["status"] == "Shipped" else
+                "dropped" if s["status"] == "Dropped" else
+                "plan %s" % s["plan"] if s["plan"] else "no plan yet")
+        print("  %-4s %s\n       baseline %s | %s%s\n       %s"
+              % (s["id"], s["title"], s["baseline"] or "-", when,
+                 " (%s)" % s["against"] if s["against"] else "", counts_text(s["counts"], s["done"])))
+    return 0
+
+
+def cmd_scope(args):
+    data = R.load(args.register)
+    rid = args.release
+    if find_release(data, rid) is None:
+        sys.exit("No release %s." % rid)
+    rows = [r for r in R.rows(data, ITEMS) if r.get("Status") != "Cancelled"
+            and (args.all or in_pool(data, r))]
+    out = []
+    for r in rows:
+        s = release_scope(data, r, rid)
+        if s["state"] is None or (args.state and s["state"] != args.state):
+            continue
+        if s["state"] == "undecided" and r.get("Status") in CLOSED and not args.all:
+            continue
+        out.append({"id": r["ID"], "code": r.get("Code"), "title": r.get("Title", ""),
+                    "type": r.get("Type"), "status": r.get("Status"), "priority": r.get("Priority"),
+                    "state": s["state"], "label": scope_label(data, r, rid),
+                    "source": source_text(s["source"]), "home": s["home"]})
+    counts, done = release_counts(data, rid)
+    if args.json:
+        print(json.dumps({"release": rid, "counts": {k: len(v) for k, v in counts.items()},
+                          "done": len(done), "rows": out}, indent=2))
+        return 0
+    rel = find_release(data, rid)
+    print("%s %s: %s" % (rid, rel.get("Title", ""), counts_text(counts, done)))
+    print("  (counted: Features, and Deliverables with no Feature beneath them)\n")
+    for o in out:
+        why = " (%s)" % o["source"] if o["source"] else ""
+        if o["state"] == "undecided" and o["source"].startswith(("via", "from ID")):
+            why = " (%s has no decision about %s)" % (o["source"].split()[-1], rid)
+        print("  %-6s %-9s %-12s %s%s" % (o["id"], o["state"], o["status"] or "-", o["title"], why))
+    return 0
 
 
 # A project's categories: its own list, in order, which add,
@@ -2082,6 +2509,69 @@ def cmd_check(args):
             warnings.append("milestone %s: baseline %s has passed and it is not reached - "
                             "rebaseline it with a reason, or drop it" % (m.get("ID"), st["baseline"]))
 
+    # Releases: each decision names a release that exists, a row naming
+    # a milestone leaves its scope to the milestone, and nothing is both in and
+    # out of one release. Then the scope still to settle.
+    known_rel = {}
+    for rel in releases(data):
+        rid = rel.get("ID")
+        if not RELEASE_ID.match(str(rid)) or rid in known_rel:
+            errors.append("release %r: an ID is R1, R2... and unique" % rid)
+        known_rel[rid] = rel
+    scoped = [("item", r) for r in items] + [("milestone", m) for m in milestones(data)]
+    for kind, thing in scoped:
+        tid = thing.get("ID")
+        rel = thing.get(RELEASE)
+        outs = thing.get(RELEASE_OUT)
+        if outs is not None and not isinstance(outs, list):
+            errors.append("%s %s: Release Out must be a list of {Release, Reason, On}" % (kind, tid))
+            outs = []
+        if rel and rel not in known_rel:
+            errors.append("%s %s: Release %s does not exist" % (kind, tid, rel))
+        for o in outs or []:
+            if o.get("Release") not in known_rel:
+                errors.append("%s %s: Release Out names %r, which does not exist" % (kind, tid, o.get("Release")))
+            if not (o.get("Reason") or "").strip():
+                errors.append("%s %s: out of %s with no reason" % (kind, tid, o.get("Release")))
+            if rel and o.get("Release") == rel:
+                errors.append("%s %s: both in and out of %s" % (kind, tid, rel))
+        if kind == "item" and thing.get("Milestone") and (rel or outs):
+            errors.append("item %s: names milestone %s and has its own release scope - "
+                          "set it on the milestone and clear the row's" % (tid, thing["Milestone"]))
+    for rid, rel in known_rel.items():
+        if not rel.get("Status"):
+            base = D.resolve(rel.get("Baseline"))
+            if base and base["end"] < date.today().isoformat():
+                warnings.append("release %s: baseline %s has passed and it has not shipped - "
+                                "ship it, rebaseline it with a reason, or drop it" % (rid, base["text"]))
+            continue
+        stuck = [r for r in items if r.get("Status") not in CLOSED
+                 and release_scope(data, r, rid)["state"] == "in"]
+        if stuck:
+            warnings.append("release %s is %s but %d open row(s) are still in it (%s) - move them "
+                            "or decide them out" % (rid, rel["Status"].lower(), len(stuck),
+                                                    ", ".join(str(r["ID"]) for r in stuck[:8])))
+    nxt = next_release(data)
+    if nxt is not None:
+        rid = nxt["ID"]
+        silent = [m["ID"] for m in milestones(data) if m.get("Status") != "Dropped"
+                  and decision(m, rid) is None and any(r.get("Milestone") == m["ID"]
+                                                       and r.get("Status") not in CLOSED for r in items)]
+        if silent:
+            warnings.append("milestone(s) %s have open rows and no decision about the next release, %s - "
+                            "wbs.py milestone set --id M --release %s, or --release-out %s --reason"
+                            % (", ".join(silent), rid, rid, rid))
+        base = D.resolve(nxt.get("Baseline"))
+        soon = base and base["end"] <= (date.today() + timedelta(days=UNDECIDED_WINDOW_DAYS)).isoformat()
+        if soon:
+            must = [r["ID"] for r in items if in_pool(data, r) and r.get("Priority") == "Must"
+                    and r.get("Status") not in CLOSED
+                    and release_scope(data, r, rid)["state"] == "undecided"]
+            if must:
+                warnings.append("release %s (baseline %s): %d Must row(s) still undecided (%s) - "
+                                "wbs.py scope --release %s --state undecided"
+                                % (rid, base["text"], len(must), ", ".join(str(i) for i in must), rid))
+
     if "key_deliverables" in data:
         warnings.append("register still carries a key_deliverables collection "
                         "- run migrate")
@@ -2211,7 +2701,8 @@ def cmd_migrate(args):
         notes.append("vocabulary 'stage' registered (empty: wbs.py stages sets it)")
     for name, spec in ((SPRINTS, C.SPRINT_FIELDS),
                        (SCHEDULE_LOG, C.SCHEDULE_LOG_FIELDS),
-                       (MILESTONES, C.MILESTONE_FIELDS)):
+                       (MILESTONES, C.MILESTONE_FIELDS),
+                       (RELEASES, C.RELEASE_FIELDS)):
         if name not in data:
             data[name] = []
             notes.append("%s collection added" % name)
@@ -3149,7 +3640,18 @@ def main():
                          help="...or it is not in this sprint: no sprint is set")
         sub.add_argument("--milestone", metavar="M",
                          help="the milestone this row reaches (M1...), or '' to clear")
+        release_flags(sub)
         sub.add_argument("--dry-run", action="store_true")
+
+    def release_flags(sub, reason=False):
+        sub.add_argument("--release", metavar="R",
+                         help="the release this is in (R1...); moving from another needs --reason; "
+                              "'' clears, with --reason")
+        sub.add_argument("--release-out", dest="release_out", metavar="R",
+                         help="decided out of this release, with --reason (Deferred, or Moved "
+                              "with --release); '' clears every out, with --reason")
+        if reason:
+            sub.add_argument("--reason", help="why: required for an out, a move, or a clear")
 
     s = subs.add_parser("add", help="add an item, claiming the next ID")
     s.add_argument("register")
@@ -3242,6 +3744,7 @@ def main():
     s.add_argument("--stage", help="'' clears")
     s.add_argument("--baseline", metavar="DATE", help="the first baseline only; later moves are rebaseline")
     s.add_argument("--description")
+    release_flags(s, reason=True)
     s.add_argument("--dry-run", action="store_true")
     s.set_defaults(func=cmd_milestone)
     s = mps.add_parser("rebaseline", help="move a milestone's baseline, recording why")
@@ -3269,6 +3772,64 @@ def main():
     s.add_argument("register")
     s.add_argument("--json", action="store_true")
     s.set_defaults(func=cmd_milestones)
+
+    rp = subs.add_parser("release", help="add, change, rebaseline, note, ship or drop a release")
+    rps = rp.add_subparsers(dest="release_command")
+    s = rps.add_parser("add", help="a release: a scope commitment rows and milestones go into")
+    s.add_argument("register")
+    s.add_argument("title")
+    s.add_argument("--baseline", metavar="DATE", help="the target date (%s)" % D.FORMS)
+    s.add_argument("--description")
+    s.add_argument("--dry-run", action="store_true")
+    s.set_defaults(func=cmd_release)
+    s = rps.add_parser("set", help="change a release's title, description, or first baseline")
+    s.add_argument("register")
+    s.add_argument("--id", required=True)
+    s.add_argument("--title")
+    s.add_argument("--baseline", metavar="DATE", help="the first baseline only; later moves are rebaseline")
+    s.add_argument("--description")
+    s.add_argument("--dry-run", action="store_true")
+    s.set_defaults(func=cmd_release)
+    s = rps.add_parser("rebaseline", help="move a release's baseline, recording why")
+    s.add_argument("register")
+    s.add_argument("--id", required=True)
+    s.add_argument("--baseline", required=True, metavar="DATE")
+    s.add_argument("--reason", required=True)
+    s.add_argument("--dry-run", action="store_true")
+    s.set_defaults(func=cmd_release)
+    s = rps.add_parser("note", help="a dated note on a release")
+    s.add_argument("register")
+    s.add_argument("--id", required=True)
+    s.add_argument("text")
+    s.add_argument("--title")
+    s.add_argument("--dry-run", action="store_true")
+    s.set_defaults(func=cmd_release)
+    s = rps.add_parser("ship", help="mark a release shipped; refused while open rows are still in it")
+    s.add_argument("register")
+    s.add_argument("--id", required=True)
+    s.add_argument("--on", metavar="DATE", help="when it shipped (default: today)")
+    s.add_argument("--dry-run", action="store_true")
+    s.set_defaults(func=cmd_release)
+    s = rps.add_parser("drop", help="abandon a release, with why")
+    s.add_argument("register")
+    s.add_argument("--id", required=True)
+    s.add_argument("--closure", required=True, metavar="NOTE")
+    s.add_argument("--dry-run", action="store_true")
+    s.set_defaults(func=cmd_release)
+
+    s = subs.add_parser("releases", help="each release with its baseline, plan, state and scope counts")
+    s.add_argument("register")
+    s.add_argument("--json", action="store_true")
+    s.set_defaults(func=cmd_releases)
+
+    s = subs.add_parser("scope", help="a release's scope: each row in, moved, deferred or undecided")
+    s.add_argument("register")
+    s.add_argument("--release", required=True, metavar="R")
+    s.add_argument("--state", choices=SCOPE_STATES)
+    s.add_argument("--all", action="store_true",
+                   help="every row, not only Features and Deliverables without Features")
+    s.add_argument("--json", action="store_true")
+    s.set_defaults(func=cmd_scope)
 
     s = subs.add_parser("stages", help="the register's stages, in order; with names, set them")
     s.add_argument("register")

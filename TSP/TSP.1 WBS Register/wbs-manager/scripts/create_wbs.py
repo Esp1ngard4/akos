@@ -20,7 +20,7 @@ ITEM_FIELDS = ["ID", "Parent", "Code", "Title", "Description",
                "Acceptance Criteria", "Owner", "Estimated Effort (h)",
                "Type", "Class", "Nature", "Delivers", "Key Deliverable", "Category",
                "Status", "Priority", "Horizon", "Sprint Planned", "Sprint Carried",
-               "Sprint Added", "Sprint Ended", "Sprint Closeouts", "Milestone", "Key Dependencies", "Action Plan",
+               "Sprint Added", "Sprint Ended", "Sprint Closeouts", "Milestone", "Release", "Release Out", "Key Dependencies", "Action Plan",
                "Planning Considerations", "Validation Approach",
                "Control Approach", "Control Tool", "Project Phase",
                "Baseline Start", "Baseline End", "Planned Start", "Planned End",
@@ -70,8 +70,16 @@ SPRINT_FIELDS = ["Sprint", "Starts", "Ends"]
 # dated event with no effort, reached when the rows naming it are done. Its
 # stage comes from the register's own stage vocabulary, empty until a project
 # sets it (PoC, Pilot, Production, or whatever its lifecycle calls them).
-MILESTONE_FIELDS = ["ID", "Title", "Stage", "Baseline", "Description", "Status", "Comments"]
+MILESTONE_FIELDS = ["ID", "Title", "Stage", "Baseline", "Release", "Release Out",
+                    "Description", "Status", "Comments"]
 STAGES = []
+
+# Releases sit beside the WBS too: a scope commitment, not a schedule. Rows
+# and milestones say they are in one (Release) or were decided out of some
+# (Release Out, each with why); a row naming a milestone takes its scope from
+# the milestone alone. A release ships on a decision, so Shipped On is
+# recorded, not derived.
+RELEASE_FIELDS = ["ID", "Title", "Baseline", "Description", "Status", "Shipped On", "Comments"]
 
 
 def main():
@@ -87,11 +95,13 @@ def main():
         sys.exit("%s already exists. Pass --force to overwrite." % args.output)
 
     data = R.new("wbs-register", args.project,
-                 {"items": [], "sprints": [], "schedule_log": [], "milestones": []},
+                 {"items": [], "sprints": [], "schedule_log": [], "milestones": [],
+                  "releases": []},
                  settings={"fields": {"items": ITEM_FIELDS,
                                       "sprints": SPRINT_FIELDS,
                                       "schedule_log": SCHEDULE_LOG_FIELDS,
-                                      "milestones": MILESTONE_FIELDS},
+                                      "milestones": MILESTONE_FIELDS,
+                                      "releases": RELEASE_FIELDS},
                            "vocabularies": {"status": STATUSES,
                                             "priority": PRIORITIES,
                                             "type": TYPES,

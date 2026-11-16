@@ -60,6 +60,8 @@ Their order is not arbitrary: each hands the next something it needs.
 
 **An item is ready when it states three things:** the problem or opportunity it addresses, what good would look like when it is done, and an educated guess at the effort. Any of the three can be a guess from past sprints, written down as such, and the sprint tests it. **The solution space is worked out during the sprint**: the specs, the design and the breakdown. When the people who refine the work are the ones who do it, there is no handover, so working it out days ahead buys nothing and costs two context switches. A team that does hand work over (refined by one group, built by another) may need more here, and should say so in its copy of the skill.
 
+**A release's undecided scope is grooming's to settle**, where a register has releases: an undecided row is one nobody has planned for, and the closer the release, the more it costs. Grooming lists the next release's undecided rows and the user decides each, in or out with a reason.
+
 **Done-ness** is two figures over the record's `Next sprint - draft`:
 
 - **Completion**: refined ÷ listed.
@@ -197,8 +199,8 @@ What is **not** tested is whether the agent runs a ceremony well. No test assert
 
 | Version | Date | Changes |
 |---|---|---|
+| v1.8 | 2026-11-16 | **Grooming settles the next release's undecided scope** (TD.1 v1.28). Where a register has releases, grooming lists what is undecided for the next one (`wbs.py scope --state undecided`) and the user decides each, in or out with a reason, Musts first. |
 | v1.7 | 2026-11-11 | **The estimating rule is pointed to, not restated.** That estimates are without AI was stated here, in `sprint-facilitator` and in `sprint-planning-precheck`; it now lives once in `wbs-manager`'s *Estimating*. These keep what is theirs: the thresholds, and reading an overshoot as the accelerator. |
 | v1.6 | 2026-11-05 | **The close-out decides where each unfinished row goes, on the row, and a sprint goal is what to protect.** Carry, land on a named later sprint, park or drop, with why it did not finish, through TSP.1's `closeout` (TD.1 v1.23), pull-ins included; before, planning gathered every unfinished row as carryover, so a row meant to be parked came back and an undecided row looked like a decided one. The closed sprint keeps counting the row, planning gathers by the decision's target, the record's carryover table becomes *Item / Outcome / Target / Why it did not finish*, and a close-out may start early. And the iteration goals are one to three outcomes to protect if everything else had to drop, chosen against the commitment rather than summarised from it; planning asks that before proposing any. |
-| v1.5 | 2026-10-28 | **The team's board, where there is one** (TSP.15): planning's last step sets up the sprint's board, the close-out consolidates it before anything else, and a pull-in or a cancellation reaches it the same day. Each is a step only where the tool is installed. |
 
 Earlier entries are not kept here. This repository is version-controlled, so the full history of this document is in its git log; a copy of the system kept outside version control should snapshot to `PreviousV/` instead, per `method/05-versioning-discipline.md`.

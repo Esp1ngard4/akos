@@ -187,7 +187,7 @@ def build_milestones(register):
         out.append({"id": st["id"], "t": st["title"], "st": st["stage"], "state": st["state"],
                     "ag": st["against"], "b": span(D.resolve(m.get("Baseline"))),
                     "w": span(D.resolve(st["actual"] or st["plan"])),
-                    "n": len(st["rows"]), "dn": len(st["done"])})
+                    "n": len(st["rows"]), "dn": len(st["done"]), "rel": m.get("Release")})
     by_id = {str(r.get("ID")): r for r in rows}
     above = set()
     for r in rows:
@@ -208,6 +208,35 @@ def build_milestones(register):
         if j:
             journeys[str(rid)] = j
     return out, journeys
+
+
+def build_releases(register):
+    """Each release as the page draws it, and each row's scope for every
+    release whose view it is in. State, counts, labels and sources come
+    from wbs.py (release_state, release_scope, scope_label); only the dates are
+    resolved here, as for milestones."""
+    import wbs as W
+    rels = W.releases(register)
+    if not rels:
+        return [], {}
+    kids = W.kids_of(register)
+    span = lambda r: {"s": r["start"], "e": r["end"], "t": r["text"]} if r else None
+    out = []
+    for rel in rels:
+        st = W.release_state(register, rel, kids)
+        out.append({"id": st["id"], "t": st["title"], "status": st["status"], "ag": st["against"],
+                    "b": span(D.resolve(rel.get("Baseline"))),
+                    "w": span(D.resolve(st["shipped_on"] or st["plan"])),
+                    "c": {k: len(v) for k, v in st["counts"].items()}, "dn": len(st["done"])})
+    scope = {}
+    for row in R.rows(register, "items"):
+        for rel in rels:
+            s = W.release_scope(register, row, rel["ID"])
+            if s["state"]:
+                scope.setdefault(str(row["ID"]), {})[rel["ID"]] = {
+                    "s": s["state"], "l": W.scope_label(register, row, rel["ID"]),
+                    "src": W.source_text(s["source"]), "pool": W.in_pool(register, row)}
+    return out, scope
 
 
 OUTCOME_LABEL = {"carry": "carried", "land": "landed", "park": "parked", "drop": "dropped"}
@@ -684,6 +713,15 @@ tr:hover td{background:#f0f4ff}
 .ms-dia{position:absolute;top:50%;width:10px;height:10px;transform:translate(-50%,-50%) rotate(45deg);border:2px solid #6d28d9;background:#fff;z-index:3;box-sizing:border-box}
 .ms-dia.at{background:#6d28d9}.ms-dia.at.reached{background:#16a34a;border-color:#16a34a}.ms-dia.at.late{background:#dc2626;border-color:#dc2626}
 .ms-dia.leg{position:relative;display:inline-block;top:auto;transform:rotate(45deg);margin:0 4px 0 8px;vertical-align:middle}
+.rel-sq{position:absolute;top:50%;width:10px;height:10px;transform:translate(-50%,-50%);border:2px solid #0f766e;background:#fff;z-index:3;box-sizing:border-box}
+.rel-sq.at{background:#0f766e}.rel-sq.at.reached{background:#16a34a;border-color:#16a34a}.rel-sq.at.late{background:#dc2626;border-color:#dc2626}
+.rel-sq.leg{position:relative;display:inline-block;top:auto;transform:none;margin:0 4px 0 8px;vertical-align:middle}
+.rel-b{display:inline-block;font-size:10px;font-weight:600;padding:1px 6px;border-radius:8px;margin-left:6px;vertical-align:middle;white-space:nowrap}
+.rel-in{background:#dcfce7;color:#166534}.rel-moved{background:#e0e7ff;color:#3730a3}
+.rel-deferred{background:#fef3c7;color:#92400e}.rel-undecided{background:#f3f4f6;color:#4b5563;border:1px dashed #9ca3af}
+.rel-line{margin:6px 0 10px;font-size:12px;line-height:1.9}.rel-line .rel-b{margin-left:2px}.rel-line .muted{margin-left:6px}
+.rel-f{border:1px solid transparent;cursor:pointer;font-family:inherit;opacity:.6}.rel-f:hover{opacity:.85}.rel-f.on{opacity:1;border-color:currentColor}.rel-f.rel-undecided{border:1px dashed #9ca3af}.rel-f.rel-undecided.on{border-color:#4b5563}
+.rel-all{background:#f3f4f6;color:#374151}
 .ms-id{color:#6d28d9}.ms-stage{font-size:10px;font-weight:700;background:#ede9fe;color:#5b21b6;border-radius:8px;padding:1px 6px}
 .ms-state{font-size:11px;color:#1d4ed8}.ms-state.late{color:#b91c1c}.ms-state.reached{color:#15803d}.ms-state.nowork{color:#6b7280}
 .jy{padding:8px 20px}.jy h4{margin:6px 0;font-size:13px;color:#334155}
@@ -900,6 +938,8 @@ const SPRINTS=__SPRINTS__;
 const BOARDS=__BOARDS__;
 const MILESTONES=__MILESTONES__;
 const JOURNEYS=__JOURNEYS__;
+const RELEASES=__RELEASES__;      // each release, with its state and counts from wbs.py
+const SCOPE=__SCOPE__;            // row ID -> release ID -> {s state, l label, src source, pool counted}
 
 let activeTab='tree';
 let showCancelled=false;   // R28: kept deliberately, noise by default
@@ -944,7 +984,46 @@ function catSelect(){
   const opt=(v,l)=>`<option value="${esc(v)}"${catFilter===v?' selected':''}>${esc(l)}</option>`;
   return `<span class="sep"></span><select title="Show one category, with the rows above it for context" onchange="setCat(this.value)">${opt('','All categories')}${list.map(c=>opt(c,c)).join('')}${opt(OTHER,'Other (none)')}</select>`;
 }
-function visible(d){return (showCancelled||d.s!=='Cancelled')&&(!catKeep||catKeep.has(String(d.id)));}
+/* A release's scope: each row's state comes from wbs.py, never
+   recomputed here. Picking a release shows its In rows, with the rows above
+   them for context; the count line's figures switch to moved, deferred,
+   undecided, or all of its view. */
+let relFilter='',relState='in',relKeep=null;
+const scopeOf=(d,r)=>(SCOPE[String(d.id)]||{})[r||relFilter];
+function relRecalc(){
+  relKeep=null;const v=relFilter;
+  if(v){relKeep=new Set();DATA.forEach(d=>{const s=scopeOf(d,v);if(!s||(relState!=='all'&&s.s!==relState))return;let c=d;
+    while(c&&!relKeep.has(String(c.id))){relKeep.add(String(c.id));c=byId.get(String(c.pa));}});}
+}
+function setRel(v){relFilter=v;relState='in';relRecalc();render();}
+function setRelState(st){relState=st;relRecalc();render();}
+function relSelect(){
+  if(!RELEASES.length)return '';
+  const opt=(v,l)=>`<option value="${esc(v)}"${relFilter===v?' selected':''}>${esc(l)}</option>`;
+  return `<span class="sep"></span><select title="Show one release's scope: in, moved, deferred or undecided" onchange="setRel(this.value)">${opt('','All releases')}${RELEASES.map(r=>opt(r.id,r.id+' '+r.t+(r.status!=='Planned'?' ('+r.status.toLowerCase()+')':''))).join('')}</select>`;
+}
+const REL_WORD={in:'In',moved:'Moved',deferred:'Deferred',undecided:'Undecided'};
+function relBadge(d,r){
+  const s=scopeOf(d,r);if(!s)return '';
+  const text=s.s==='moved'?s.l.replace(/^[^ ]+ - /,''):REL_WORD[s.s];
+  return `<span class="rel-b rel-${s.s}" title="${esc(s.l)}${s.src?' ('+esc(s.src)+')':''}">${esc(text)}</span>`;
+}
+function relWhen(r){
+  if(r.status==='Shipped')return `shipped ${r.w?r.w.t:'-'}`;
+  if(r.status==='Dropped')return 'dropped';
+  return r.w?`plan ${r.w.t}`:'no plan yet';
+}
+function relLine(){
+  const r=RELEASES.find(x=>x.id===relFilter);if(!r)return '';
+  const c=r.c||{};
+  const chip=(st,text)=>`<button class="rel-b rel-f rel-${st}${relState===st?' on':''}" onclick="setRelState('${st}')" title="${st==='all'?'Show every row in the view, with its state':'Show only the rows '+REL_WORD[st]}">${text}</button>`;
+  return `<div class="rel-line"><b>${esc(r.id)} ${esc(r.t)}</b>${r.b?' &middot; '+esc(r.b.t):''} &middot; ${esc(relWhen(r))}${r.ag?' &middot; '+esc(r.ag):''}:
+    ${chip('in',`${c.in||0} in${r.dn?' ('+r.dn+' done)':''}`)} ${chip('moved',`${c.moved||0} moved`)}
+    ${chip('deferred',`${c.deferred||0} deferred`)} ${chip('undecided',`${c.undecided||0} undecided`)} ${chip('all','all')}
+    <span class="muted">counted over Features, and Deliverables with no Feature beneath them; click one to show it</span></div>`;
+}
+function visible(d){return (showCancelled||d.s!=='Cancelled')&&(!catKeep||catKeep.has(String(d.id)))
+  &&(!relKeep||relKeep.has(String(d.id)));}
 function childrenOf(id){return (kids.get(id===null?null:String(id))||[]).filter(visible);}
 function roots(){return childrenOf(null);}
 function hasKids(d){return childrenOf(d.id).length>0;}
@@ -999,7 +1078,7 @@ function treeControls(extra){
   return `<div class="filters">
     <span class="btn" onclick="expandAll()">Expand all</span>
     <span class="btn" onclick="collapseAll()">Collapse all</span>
-    ${lv.join('')}${catSelect()}${extra||''}</div>`;
+    ${lv.join('')}${catSelect()}${relSelect()}${extra||''}</div>${relLine()}`;
 }
 
 /* ---------- item detail ---------- */
@@ -1150,7 +1229,11 @@ function openDetail(id,viaHash){
           ${chip('Planned',d.sp)}${chip('Carried',(d.sc||[]).join(', '))}${chip('Added',d.sa)}${chip('Ended',d.se)}
         </div>
         ${(d.jr||[]).length?`<div class="journey" title="The sprints this card went through, and how each ended for it"><b>Journey</b>${d.jr.map(esc).join(' &middot; ')}</div>`:''}
-        ${d.ms?(()=>{const m=MILESTONES.find(x=>x.id===d.ms);return `<div class="journey" title="The milestone this row reaches"><b>Milestone</b>&#9670; ${esc(d.ms)}${m?` ${m.st?esc(m.st)+' &middot; ':''}${esc(m.t)} &middot; ${esc(msWhen(m))}`:''}</div>`;})():''}
+        ${d.ms?(()=>{const m=MILESTONES.find(x=>x.id===d.ms);return `<div class="journey" title="The milestone this row reaches"><b>Milestone</b>&#9670; ${esc(d.ms)}${m?` ${m.st?esc(m.st)+' &middot; ':''}${esc(m.t)} &middot; ${esc(msWhen(m))}${m.rel?' &middot; in '+esc(m.rel):''}`:''}</div>`;})():''}
+        ${(()=>{const sc=SCOPE[String(d.id)];if(!sc||!RELEASES.length)return '';
+          const parts=RELEASES.filter(r=>r.status!=='Dropped'&&sc[r.id]).map(r=>{const s=sc[r.id];
+            return `<span class="rel-b rel-${s.s}">${esc(s.l)}</span>${s.src?` <span class="muted">(${esc(s.src)})</span>`:''}`;});
+          return parts.length?`<div class="journey" title="This row's scope in each release whose view it is in"><b>Release</b>${parts.join(' &middot; ')}</div>`:'';})()}
         ${journeyTable(JOURNEYS[String(d.id)])}
         <div class="datebox">
           ${dbox('Baseline start',d.dbs)}${dbox('Baseline end',d.dbe)}
@@ -1237,7 +1320,7 @@ function renderTree(){
     const sub=collapsed.has(String(d.id))?descendants(d.id):[];
     const rolled=sub.length?` <span style="color:#6b7280">(${sub.length} hidden)</span>`:'';
     h+=`<tr${depth===0?' class="tree-l1"':''}><td><button class="idbtn" onclick="openDetail(${d.id})" title="Open the full record">${d.id}</button></td><td>${d.c||'-'}</td>
-      <td class="tcell" style="padding-left:${8+depth*20}px;${strong}">${guides}<div class="ti">${twisty(d)}<span class="tt">${d.t||'<em class="warn">(no title)</em>'}${kd}${rolled}</span></div></td>
+      <td class="tcell" style="padding-left:${8+depth*20}px;${strong}">${guides}<div class="ti">${twisty(d)}<span class="tt">${d.t||'<em class="warn">(no title)</em>'}${kd}${relFilter?relBadge(d):''}${rolled}</span></div></td>
       <td>${d.ty||'<span class="warn">—</span>'}</td><td>${d.cl==='Product'?'-':(d.cl||'-')}</td><td>${d.dl||'-'}</td><td>${d.na||'-'}</td>
       <td>${badge(d.s)}</td><td>${effortCell(d)}</td><td style="min-width:96px">${hasKids(d)?progressCell(d):''}</td><td>${d.o||'-'}</td></tr>`;
   });
@@ -1303,8 +1386,10 @@ function renderVerify(){
 /* ---------- Deliverables ---------- */
 
 function renderDeliverables(){
-  const dels=DATA.filter(d=>d.kd==='Y').sort(byCode);
-  if(!dels.length)return '<p class="muted">No rows tagged Key Deliverable = Y. Tag a Feature or Enabler to see it here.</p>';
+  const dels=DATA.filter(d=>d.kd==='Y'&&(!relKeep||relKeep.has(String(d.id)))).sort(byCode);
+  const bar=RELEASES.length?`<div class="filters">${relSelect().replace('<span class="sep"></span>','')}</div>${relLine()}`:'';
+  if(!dels.length)return bar+(relFilter?`<p class="muted">No key deliverable has rows ${relState==='all'?'in '+esc(relFilter)+"'s view":REL_WORD[relState].toLowerCase()+' for '+esc(relFilter)}.</p>`
+    :'<p class="muted">No rows tagged Key Deliverable = Y. Tag a Feature or Enabler to see it here.</p>');
   // The next milestone beneath a deliverable: the first not yet reached, by its date.
   const nextMs=d=>{const j=JOURNEYS[String(d.id)];if(!j)return '-';
     const open=[].concat(...j.columns.map(c=>c.milestones)).filter(m=>m.state!=='reached');
@@ -1313,7 +1398,7 @@ function renderDeliverables(){
     const m=MILESTONES.find(x=>x.id===open[0].id)||{};
     return `<span class="ms-state ${msClass(m)}">&#9670; ${esc(open[0].id)} ${esc(msWhen(m))}${m.ag?' &middot; '+esc(m.ag):''}</span>`;};
   const anyMs=dels.some(d=>JOURNEYS[String(d.id)]);
-  let h=`<table><tr><th>ID</th><th>Code</th><th>Deliverable</th><th>Delivers</th><th>Status</th><th>Work items</th><th>Done</th><th>Progress</th><th>Effort</th><th>Planned</th><th>Released</th>${anyMs?'<th>Next milestone</th>':''}<th>Owner</th></tr>`;
+  let h=bar+`<table><tr><th>ID</th><th>Code</th><th>Deliverable</th>${relFilter?'<th>'+esc(relFilter)+'</th>':''}<th>Delivers</th><th>Status</th><th>Work items</th><th>Done</th><th>Progress</th><th>Effort</th><th>Planned</th><th>Released</th>${anyMs?'<th>Next milestone</th>':''}<th>Owner</th></tr>`;
   dels.forEach(d=>{
     const sub=descendants(d.id);
     const done=sub.filter(k=>k.s==='Done').length;
@@ -1323,7 +1408,7 @@ function renderDeliverables(){
     const bar=`<div style="background:#e5e7eb;border-radius:4px;height:14px;width:90px;position:relative">
       <div style="background:${pct===100?'#22c55e':'#4472C4'};width:${pct}%;height:100%;border-radius:4px"></div>
       <span style="position:absolute;inset:0;font-size:10px;text-align:center;line-height:14px;color:#1a1a2e">${pct}%</span></div>`;
-    h+=`<tr><td><button class="idbtn" onclick="openDetail(${d.id})" title="Open the full record">${d.id}</button></td><td>${d.c}</td><td><strong>${d.t}</strong></td><td>${d.dl||'-'}</td>
+    h+=`<tr><td><button class="idbtn" onclick="openDetail(${d.id})" title="Open the full record">${d.id}</button></td><td>${d.c}</td><td><strong>${d.t}</strong></td>${relFilter?`<td>${relBadge(d)}</td>`:''}<td>${d.dl||'-'}</td>
       <td>${badge(d.s)}</td><td>${live}</td><td>${done}</td><td>${bar}</td><td>${effort}h</td>
       <td>${d.rel||'-'}</td><td>${d.relon||'-'}</td>${anyMs?`<td>${nextMs(d)}</td>`:''}<td>${d.o||'-'}</td></tr>`;
   });
@@ -1575,7 +1660,7 @@ function roadmapSpan(){
   let lo=Infinity,hi=-Infinity;
   DATA.filter(visible).forEach(d=>instants(d).forEach(v=>{if(v<lo)lo=v;if(v>hi)hi=v;}));
   SPRINTS.forEach(s=>{const a=num(s.Starts),b=num(s.Ends);if(a<lo)lo=a;if(b>hi)hi=b;});
-  liveMilestones().forEach(m=>[m.b,m.w].forEach(x=>{if(!x)return;const v=num(x.e);if(v<lo)lo=v;if(v>hi)hi=v;}));
+  liveMilestones().concat(liveReleases()).forEach(m=>[m.b,m.w].forEach(x=>{if(!x)return;const v=num(x.e);if(v<lo)lo=v;if(v>hi)hi=v;}));
   if(!isFinite(lo))return null;
   const pad=Math.max((hi-lo)*0.02,3*DAY);
   return {lo:lo-pad,hi:hi+pad};
@@ -1668,6 +1753,25 @@ function msRow(m,pct,alt){
     <div class="rm-pg"><span class="ms-state ${msClass(m)}">${esc(msWhen(m))}${m.ag&&m.state!=='no work'?` &middot; ${esc(m.ag)}`:''}</span></div>
     <div class="rm-track">${track}</div></div>`;
 }
+/* Releases share the milestone lane, with a square where a milestone
+   has a diamond: baseline hollow, plan or ship date filled, the slip band between. */
+const liveReleases=()=>RELEASES.filter(r=>r.status!=='Dropped'&&(r.b||r.w));
+const relClass=r=>r.status==='Shipped'?'reached':r.ag==='late'?'late':'open';
+function relRow(r,pct,alt){
+  const at=x=>pct(num(x.e)+DAY);
+  let track='';
+  if(r.b&&r.w&&r.ag&&r.ag!=='on plan'){
+    const a=at(r.b),b=at(r.w),l=Math.min(a,b),w=Math.max(Math.abs(b-a),0.3);
+    track+=`<div class="rm-band ${r.ag==='late'?'late':'early'}" style="left:${l}%;width:${w}%" title="${r.ag} against baseline ${r.b.t}"><i class="from"></i><i class="to"></i></div>`;
+  }
+  if(r.b)track+=`<i class="rel-sq" style="left:${at(r.b)}%" title="${esc(r.id)} baseline ${esc(r.b.t)}"></i>`;
+  if(r.w)track+=`<i class="rel-sq at ${relClass(r)}" style="left:${at(r.w)}%" title="${esc(r.id)} ${esc(relWhen(r))}"></i>`;
+  const c=r.c||{};
+  return `<div class="rm-row rm-msrow${alt?' alt':''}"><i class="rm-st" style="background:transparent"></i>
+    <div class="rm-label" title="${esc(r.id)} ${esc(r.t)}: ${c.in||0} in, ${c.moved||0} moved, ${c.deferred||0} deferred, ${c.undecided||0} undecided"><b class="ms-id">&#9632; ${esc(r.id)}</b> <span class="ms-stage">Release</span> ${esc(r.t)}</div>
+    <div class="rm-pg"><span class="ms-state ${relClass(r)}">${esc(relWhen(r))}${r.ag?` &middot; ${esc(r.ag)}`:''}</span></div>
+    <div class="rm-track">${track}</div></div>`;
+}
 /* A row's delivery journey: its children by the stages (or milestones)
    named beneath it, as wbs.py journey() gives it. */
 function journeyTable(j){
@@ -1708,6 +1812,7 @@ function renderRoadmap(){
     <span class="sw sw-slip"></span> Slip vs baseline
     <span class="sw sw-plan" style="outline:1px dotted rgba(0,0,0,.45);outline-offset:-1px"></span> From sprint
     ${liveMilestones().length?`<i class="ms-dia leg"></i> Milestone baseline <i class="ms-dia leg at open"></i> plan <i class="ms-dia leg at reached"></i> reached`:''}
+    ${liveReleases().length?`<i class="rel-sq leg"></i> Release baseline <i class="rel-sq leg at open"></i> plan <i class="rel-sq leg at reached"></i> shipped`:''}
     <span class="sep"></span><b>Status</b>
     ${Object.keys(SCOL).filter(k=>showCancelled||k!=='Cancelled')
       .map(k=>`<i class="rm-st leg" style="background:${SCOL[k]}"></i>${k}`).join(' ')}</div>`;
@@ -1727,16 +1832,17 @@ function renderRoadmap(){
   if(showNow)h+=`<div class="rm-nowline" style="left:${PIN}px"><i style="left:${pct(now)}%"></i></div>`;
   /* A faint guide at each milestone's date, so the bars that met it line up
      against it. */
-  const mls=liveMilestones();
-  if(mls.length)h+=`<div class="rm-msline" style="left:${PIN}px">${mls.filter(m=>m.w).map(m=>
+  const mls=liveMilestones(),rls=liveReleases();
+  if(mls.length||rls.length)h+=`<div class="rm-msline" style="left:${PIN}px">${mls.concat(rls).filter(m=>m.w).map(m=>
     `<i style="left:${pct(num(m.w.e)+DAY)}%"></i>`).join('')}</div>`;
   h+=`<div class="rm-row rm-head"><i class="rm-st" style="background:transparent"></i><div class="rm-label">Work Item</div><div class="rm-pg">Progress</div><div class="rm-track">`;
   tk.forEach(t=>{h+=`<div class="rm-tick" style="left:${pct(t.at)}%"><span>${t.label}</span></div>`;});
   if(showNow)h+=`<div class="rm-now-lab" style="left:${pct(now)}%">Today</div>`;
   h+=`</div></div>`;
-  if(mls.length){
-    h+=`<div class="rm-group">Milestones</div>`;
+  if(mls.length||rls.length){
+    h+=`<div class="rm-group">${mls.length&&rls.length?'Milestones and releases':mls.length?'Milestones':'Releases'}</div>`;
     mls.forEach((m,i)=>{h+=msRow(m,pct,i%2);});
+    rls.forEach((r,i)=>{h+=relRow(r,pct,(mls.length+i)%2);});
     h+=`<div class="rm-group">Work items</div>`;
   }
 
@@ -1828,7 +1934,8 @@ SHELL = '''<!DOCTYPE html>
 
 
 def generate_html(project_name, items, stats, schedule=None, sprints=None,
-                  boards=None, closure_rule_from=None, milestones=None, journeys=None):
+                  boards=None, closure_rule_from=None, milestones=None, journeys=None,
+                  releases=None, scope=None):
     """Assemble the dashboard.
 
     The JS and CSS are plain strings, not f-strings, so braces stay as the
@@ -1904,6 +2011,8 @@ def generate_html(project_name, items, stats, schedule=None, sprints=None,
             .replace('__BOARDS__', json.dumps(boards or {}))
             .replace('__MILESTONES__', json.dumps(milestones or []))
             .replace('__JOURNEYS__', json.dumps(journeys or {}))
+            .replace('__RELEASES__', json.dumps(releases or []))
+            .replace('__SCOPE__', json.dumps(scope or {}))
             .replace('__ITEMS__', json.dumps(compact))
             .replace('__STATS__', json.dumps({
                 'total': stats['total'], 'done': stats['done'],
@@ -1952,8 +2061,9 @@ def main():
     boards = build_boards(register, sprints)
     rule_from = ((register.get('meta') or {}).get('settings') or {}).get('closure_notes_from')
     milestones, journeys = build_milestones(register)
+    releases, scope = build_releases(register)
     html = generate_html(project_name, items, stats, schedule, sprints, boards, rule_from,
-                         milestones, journeys)
+                         milestones, journeys, releases, scope)
 
     html = html.replace('__HASH__', register['meta'].get('values_hash',''))
     # A project whose Execution folders differ from the standard says so in the

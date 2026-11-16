@@ -875,6 +875,89 @@ def test_milestones(root, scratch):
     check("report: several projects read in lanes, in the update's order", lanes == ["PM", "Atlas"], str(lanes))
 
 
+def test_release_scope(root, scratch):
+    """Releases beside the WBS: a scope decision per release on rows and
+    milestones, inherited down the tree, a milestone the only owner of its rows'
+    scope; the dashboard's picker and the status report's On Scope line."""
+    import importlib, json
+    print("\nRelease scope")
+    tsp = os.path.join(root, "TSP")
+    scripts = os.path.join(tsp, "TSP.1 WBS Register", "wbs-manager", "scripts")
+    wbs, refresh = os.path.join(scripts, "wbs.py"), os.path.join(scripts, "refresh_wbs.py")
+    work = os.path.join(scratch, "releases")
+    os.makedirs(work, exist_ok=True)
+    reg, html = os.path.join(work, "WBS Rel.json"), os.path.join(work, "WBS Dashboard.html")
+    run_raw([os.path.join(scripts, "create_wbs.py"), reg, "Rel"], work)
+    run_raw([wbs, "release", "add", reg, "Pilot", "--baseline", "Mar-27"], work)
+    ok, out = run_raw([wbs, "release", "add", reg, "GA", "--baseline", "Jun-27"], work)
+    check("release: numbered R1, R2...", ok and "Added release R2" in out, out)
+    run_raw([wbs, "milestone", "add", reg, "Dashboards live"], work)
+    ok, out = run_raw([wbs, "milestone", "set", reg, "--id", "M1", "--release", "R2"], work)
+    check("release: a milestone goes into one", ok and "Release=R2" in out, out)
+    run_raw([wbs, "add", reg, "Reporting", "--type", "Feature", "--release", "R1"], work)
+    run_raw([wbs, "add", reg, "Monthly report", "--type", "Story", "--parent", "1"], work)
+    ok, out = run_raw([wbs, "add", reg, "Export to Excel", "--type", "Story", "--parent", "1",
+                       "--release-out", "R1"], work)
+    check("release: an out with no reason is refused", not ok and "--reason" in out, out)
+    run_raw([wbs, "add", reg, "Export to Excel", "--type", "Story", "--parent", "1", "--release-out", "R1",
+             "--reason", "not needed for the pilot"], work)
+    run_raw([wbs, "add", reg, "Dashboard", "--type", "Story", "--parent", "1", "--milestone", "M1"], work)
+    run_raw([wbs, "add", reg, "Integrations", "--type", "Feature", "--priority", "Must"], work)
+    run_raw([wbs, "add", reg, "Single sign-on", "--type", "Feature", "--release", "R1"], work)
+    ok, out = run_raw([wbs, "set", reg, "--id", "6", "--release", "R2"], work)
+    check("release: a move between releases needs a reason", not ok and "--reason" in out, out)
+    ok, out = run_raw([wbs, "set", reg, "--id", "6", "--release", "R2", "--reason", "contract not signed"], work)
+    row6 = [r for r in json.load(io.open(reg, encoding="utf-8"))["items"] if r["ID"] == 6][0]
+    check("release: a move records the out of the first, with why",
+          ok and row6.get("Release") == "R2" and row6.get("Release Out", [{}])[0].get("Release") == "R1"
+          and "Moved from R1 to R2" in (row6.get("Comments") or ""), out)
+
+    ok, out = run_raw([wbs, "scope", reg, "--release", "R1", "--all", "--json"], work)
+    st = {r["id"]: r for r in json.loads(out)["rows"]} if ok else {}
+    check("scope: own decision, inherited, deferred, moved, undecided",
+          st.get(1, {}).get("state") == "in" and st.get(2, {}).get("state") == "in"
+          and st.get(3, {}).get("state") == "deferred" and st.get(6, {}).get("state") == "moved"
+          and st.get(5, {}).get("state") == "undecided" and 4 not in st, out[-400:])
+    ok, out = run_raw([wbs, "scope", reg, "--release", "R2", "--all", "--json"], work)
+    st2 = {r["id"]: r for r in json.loads(out)["rows"]} if ok else {}
+    check("scope: a row naming a milestone is decided by it alone",
+          st2.get(4, {}).get("state") == "in" and "M1" in str(st2.get(4, {}).get("source")), out[-400:])
+    ok, out = run_raw([wbs, "releases", reg], work)
+    check("releases: the counts over Features (1 in, 1 moved, 0 deferred, 1 undecided)",
+          ok and "1 in, 1 moved, 0 deferred, 1 undecided" in out, out)
+    ok, out = run_raw([wbs, "set", reg, "--id", "4", "--release", "R1"], work)
+    check("release: a row naming a milestone takes no scope of its own", not ok and "milestone set" in out, out)
+    ok, out = run_raw([wbs, "release", "ship", reg, "--id", "R1"], work)
+    check("release: one with open rows in it does not ship", not ok and "still in it" in out, out)
+    ok, out = run_raw([wbs, "check", reg], work)
+    check("release: the example passes check", " 0 error(s)" in out, out[-300:])
+
+    ok, out = run([refresh, reg, html, "Rel"], work)
+    page = io.open(html, encoding="utf-8").read() if ok else ""
+    check("dashboard: the release picker opens on In, the count line filters",
+          all(f in page for f in ("function relSelect(", "function relBadge(", "function relRow(",
+                                  "function setRelState(", "relState='in'")) and '"R1"' in page, out[-200:])
+
+    rep_scripts = os.path.join(tsp, "TSP.10 Reporting", "reporting", "scripts")
+    sys.path.insert(0, rep_scripts)
+    try:
+        for name in ("report", "wbs"):
+            sys.modules.pop(name, None)
+        report = importlib.import_module("report")
+    finally:
+        sys.path.remove(rep_scripts)
+    rf = report.release_facts(report.Wbs(reg))
+    check("report: On Scope's facts carry the next release's scope",
+          rf and (rf["release"], rf["in"], rf["moved"], rf["deferred"], rf["undecided"]) == ("R1", 1, 1, 0, 1)
+          and rf["undecided_must"] == ["Integrations"], str(rf))
+    check("report: the evidence line names the undecided Musts",
+          bool(rf) and "Must still undecided: Integrations" in report.release_line(rf), str(rf))
+    bare = os.path.join(work, "WBS Bare.json")
+    run_raw([os.path.join(scripts, "create_wbs.py"), bare, "Bare"], work)
+    check("report: a register without releases has no release facts",
+          report.release_facts(report.Wbs(bare)) is None)
+
+
 def test_shared_modules(root, scratch):
     """Modules copied into every skill folder must be identical.
 
@@ -3447,6 +3530,7 @@ def main():
         test_readable_card(root, scratch)
         test_closeout(root, scratch)
         test_milestones(root, scratch)
+        test_release_scope(root, scratch)
         test_content_system(root, scratch)
         test_notebook_manager(root, scratch)
         test_sprint_ceremonies(root, scratch)

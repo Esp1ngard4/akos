@@ -89,7 +89,7 @@ python scripts/report.py export "<record.json>" --view both        # without --c
 - **Plain language: no IDs, codes or colour names.** "Three tools were finished: a planning assistant, a notebook and a content manager", never "#67, #68 and #103 closed" or "the project is Amber".
 - **Three beats:** what was achieved; where the work is heading or what is at risk, with slips as dates ("moved from end of October to early next year") and capacity as a proportion; what is needed from the reader, or that nothing is.
 - **Mid-sprint, say so** ("six days into the sprint", "so far"). Read `facts.sprint_progress`; a report before the sprint ends is never worded as its outcome.
-- **Draft only from the record's `facts` block**: what finished, what is in progress, the key deliverables that slipped and from when to when, the milestones reached since the last report and the next one with its state, Changes awaiting a decision, the top risks in words, capacity. Nothing from memory. A milestone is told as the stage reached across the work, by its stage and title, never its ID: *"proven end of Feb-26 across all three capabilities, on baseline; production planned for Feb-27, on baseline"*.
+- **Draft only from the record's `facts` block**: what finished, what is in progress, the key deliverables that slipped and from when to when, the milestones reached since the last report and the next one with its state, the next release's scope, Changes awaiting a decision, the top risks in words, capacity. Nothing from memory. A milestone is told as the stage reached across the work, by its stage and title, never its ID: *"proven end of Feb-26 across all three capabilities, on baseline; production planned for Feb-27, on baseline"*.
 
 The script never writes this prose. A template can only restate the codes, which no outside reader can follow; the narrative needs judgement, so it is drafted here and confirmed by the user.
 
@@ -103,6 +103,8 @@ Overall is the worst of the four; Mood (the fist of five) and On Outcome are sho
 | On Scope | an approved Change this sprint, or more hours pulled in than committed | a Change undecided past its decision date, or a key deliverable nothing schedules |
 | On Quality | a committed row without acceptance criteria, or a closure with an AC partial | a closure with an AC not met and no follow-up |
 | Resources | planned over available (a stretch, never red), or 50-80% of committed hours delivered, pro-rated mid-sprint | under 50% delivered |
+
+*On Scope*'s evidence also says the next planned release's scope where the WBS has releases (`wbs-manager`, operation 4f): in (with done), moved, deferred and undecided, and the Musts still undecided. It informs the reading and never moves the rating; the record's facts carry it as `next_release`.
 
 ## Outcome and measures
 

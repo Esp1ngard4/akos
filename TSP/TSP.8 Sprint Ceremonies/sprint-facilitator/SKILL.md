@@ -95,6 +95,7 @@ Grooming produces enough refined work to fill a sprint. Choosing among it is pla
 1. **Find what is in play**: rows `Implementing`, and rows committed to the current sprint (`Sprint Planned` or `Sprint Carried`), across every register.
 2. **Ask what the next month holds.** Two separate questions: what is coming that needs preparation (and may become a row), and what takes capacity away (absences, other commitments). Do not merge them into one.
 3. **Triage** rows with `Horizon` `Next` or `Future`, the in-play rows (do not close something just because it is old; ask), and any new material the user brings. New work becomes a row through `wbs-manager` (`wbs.py add`, under the deliverable it serves). A risk, issue, action or decision becomes a RAID entry through `raid-manager`.
+3a. **Settle the next release's undecided scope**, in each register that has releases: `wbs.py scope "<register>" --release <next> --state undecided` lists it (`wbs.py releases` names the next). Each row gets a decision, in or out with a reason (`wbs-manager`, operation 4f), Musts first, since `check` warns on an undecided Must within 14 days of the release's baseline. The user decides; propose, never set one unasked.
 4. **Close what finished.** A row whose work is done is closed now: `wbs.py set --status Done --closure "…"`, which refuses without a closure note and stamps `Actual End`. Correct the stamp if the work finished earlier.
 5. **Refine each candidate to ready**, and check it with:
 

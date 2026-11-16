@@ -76,6 +76,7 @@ A register is one JSON file: a `meta` envelope plus named collections of rows. `
 - **`values_hash`** fingerprints the rows, not the file — it excludes `meta`, so reindenting is not a data change. A generated dashboard stamps the hash it was built from, which is how `registry.stale_views()` can tell you a dashboard has gone stale rather than quietly showing old numbers.
 - **Rows omit their empty fields.** Do not write `null` or `""` to mean "no value"; leave the key out. `meta.settings.fields` carries the canonical field order for rendering a rectangular table.
 - **`milestones` are named, dated events beside the rows** (`ID` M1…, `Title`, `Stage`, `Baseline`, `Description`, `Status`, `Comments`), reached when the rows naming them are done: operation 4d.
+- **`releases` are scope commitments beside the rows** (`ID` R1…, `Title`, `Baseline`, `Description`, `Status`, `Shipped On`, `Comments`): what goes out together, decided on rows and milestones: operation 4f.
 - **`schedule_log` is why a date moved**, one row per change. Structured rather than free text, because the slip count has to be countable.
 - **`sprints` is the imported calendar**, not a locally-authored one — see "Sprints" below. Absent, or empty, means the project is not run in sprints, and sprint IDs then go unvalidated rather than being rejected.
 - **A register may carry extra collections** beyond `items` and `sprints` when a project has structured data that belongs with its WBS. The dashboard reads `items` only.
@@ -137,12 +138,13 @@ The noun/verb column is the quickest test in practice: deliverables and features
 | Sprint Planned / Added / Ended | No | Sprint IDs from the register's `sprints` calendar (e.g. `S26.Q3.5`), and nothing else. `check` rejects an ID the calendar does not hold. |
 | Sprint Carried | No | A **list** of the sprints the row was committed to again after `Sprint Planned` — spillover, or the next slice of a deliverable worked across sprints. `set --sprint-carried S --reason "…"` adds one and notes `Carried into S: …` in Comments — refused without the reason; `--sprint-carried ""` clears the list. Never repeats `Sprint Planned`. For a row with nothing done; **partly done work is split instead** (operation 4b). |
 | Milestone | No | The milestone this row reaches (`M1`), one per row. Set with `set --milestone`; see operation 4d. |
+| Release | No | The one release this row is in (`R1`). Also on a milestone. Refused on a row naming a milestone, whose scope is the milestone's; see operation 4f. |
+| Release Out | No | A **list** of the releases this row was decided out of: `Release`, `Reason`, `On`. Also on a milestone. Written by `set --release-out --reason`, never by hand; see operation 4f. |
 | Sprint Closeouts | No | A **list** of what each close-out decided for the row when it left a sprint unfinished: `Sprint`, `Outcome` (carry / land / park / drop), `Target` (carry and land), `Reason`, `On`. Written only by `closeout` (operation 4c); the sprint fields are never touched by it. |
 | Key Dependencies | No | IDs of blocking items |
 | Control Approach | No | How the deliverable is verified (review, functional test, ...) |
 | Control Tool | No | Where that verification happens |
 | Project Phase | No | PMBOK phase |
-| Planned Release / Released On | No | Deliverable dates |
 | Action Plan | No | Approach description |
 | Planning Considerations | No | Assumptions, risks, constraints |
 | Validation Approach | No | How the deliverable will be verified. **Optional, and not asked for:** a requirement's acceptance criteria and its closure verdict already say how it is verified and whether it was (see the Verification tab) |
@@ -418,6 +420,31 @@ python <skill-path>/scripts/wbs.py set "<register>" --id 12 --category Platform
 - **Categorise the deliverables, and their work follows**: a row without a category takes its nearest categorised ancestor's (`effective_category()`), computed wherever it is read and never stored. A row with none above it is *Other*.
 - The dashboard's detail shows a row's effective category, *(from <parent>)* when inherited, and the tree's filter shows one category with the rows above it for context.
 
+### 4f. Releases and release scope
+
+A **release** is what goes out together (*R1 Pilot*, *R2 General availability*). It sits beside the WBS like a milestone but answers another question: a milestone is an event the work reaches; a release is a scope decision, what is in it, what was decided out, and what nobody has decided yet.
+
+```bash
+python <skill-path>/scripts/wbs.py release add "<register>" "Pilot" --baseline Mar-27        # R1
+python <skill-path>/scripts/wbs.py set "<register>" --id 42 --release R1                      # in R1
+python <skill-path>/scripts/wbs.py set "<register>" --id 43 --release-out R1 --reason "…"     # Deferred
+python <skill-path>/scripts/wbs.py set "<register>" --id 44 --release R2 --reason "…"         # in R1 before: Moved to R2
+python <skill-path>/scripts/wbs.py milestone set "<register>" --id M1 --release R1            # the milestone's rows follow it
+python <skill-path>/scripts/wbs.py scope "<register>" --release R1 [--state undecided] [--all] [--json]
+python <skill-path>/scripts/wbs.py releases "<register>" [--json]                             # each with its counts
+python <skill-path>/scripts/wbs.py release set|rebaseline|note|ship|drop "<register>" --id R1 ...
+```
+
+- **Two fields decide; the state is derived.** `Release` puts a row in one release; `Release Out` records it decided out of one, with a reason. For release R a row is **In**, **Moved** (out of R and in another), **Deferred** (out of R, in none) or **Undecided** (no decision). The terms are derived, never typed, and read `R1`, `R1 - Moved · R2`, `R1 - Deferred`. Only the reason is free text.
+- **A milestone is the only owner of its rows' scope.** A row naming a milestone takes its scope from the milestone alone: a milestone silent about R leaves its rows Undecided, never asking their parents, and Release fields on such a row are refused. Change the milestone's scope, or the row's milestone. Any other row has its own decision, else its nearest ancestor's; a parent's release no longer speaks for a child decided out of it. `scope` says where each state comes from.
+- **A move is recorded.** `--release R2` on a row in R1 needs `--reason`, records it out of R1 and notes the move; `--release R1` on a row out of R1 brings it back. Clearing needs a reason too. Every change adds a *Release scope* note.
+- **Counts are over what a stakeholder recognises**: open Product Features, plus Deliverables with no Feature beneath them. `scope --all` lists every row.
+- **A release ships when nothing open is In it.** `release ship` lists those rows and refuses; finish, move or defer them first. Its baseline is written once, like a milestone's: `release rebaseline --reason` moves it and logs it in `schedule_log`. `release drop --closure` abandons one.
+
+`check` adds: a release ID out of form or repeated, a row naming an unknown release, an out with no reason, a row both in and out of one release, and Release fields on a row naming a milestone (errors); a planned release past its baseline, open rows In a shipped or dropped release, a milestone silent about the next planned release, and an Undecided Must within 14 days of the next release's baseline (warnings). `migrate` registers the `releases` collection and both fields.
+
+The status report's *On Scope* reads the next release's counts (`reporting`), and grooming works down its Undecided rows (`sprint-facilitator`).
+
 ### 5. Generate dashboard
 ```bash
 python <skill-path>/scripts/refresh_wbs.py "<register.json>" "<output-html-path>" "<project-name>"
@@ -436,7 +463,9 @@ Generates a self-contained HTML file with:
 - **Analytics tab** — committed against delivered hours per sprint with the velocity (average delivered, last three ended sprints), then status, priority and type distributions
 - **Roadmap tab** — baseline, plan and actual as three bars per row, with a **zoom control** (day / month / quarter / sprint). **Slip is drawn, not listed** — a hatched band runs from where a row was promised to where it now lands, red when late and green when early, dashed at the promise and arrowed at the landing. It reads as the distance it is, costs no column, and appears on no row that never had a baseline to miss. A row that moved more than once carries the count; the full phrase is on hover.
 
-  **Milestones head the roadmap** in a lane of their own: a hollow diamond at the baseline, a filled one at the plan or the date reached (green reached, red late), the same slip band between them, and the stage and state beside the title. A faint guide runs down the chart at each milestone's date, so the bars that met it line up against it. A dropped milestone is not drawn. The **Deliverables tab** adds a *Next milestone* column once any deliverable has milestones beneath it: the first not yet reached, with its plan and state.
+  **Milestones head the roadmap** in a lane of their own: a hollow diamond at the baseline, a filled one at the plan or the date reached (green reached, red late), the same slip band between them, and the stage and state beside the title. A faint guide runs down the chart at each milestone's date, so the bars that met it line up against it. A dropped milestone is not drawn. Releases share the lane as squares, the same way. The **Deliverables tab** adds a *Next milestone* column once any deliverable has milestones beneath it: the first not yet reached, with its plan and state.
+
+  **Release scope is a filter, not a tab.** Once the register has a release, Breakdown, Roadmap and Deliverables gain a release picker. Picking one shows **what is in it**: its In rows, with the rows above them for context, each with its state as a badge. A line counts the release (in with done, moved, deferred, undecided), and each figure is a filter: *undecided* is the grooming view, *all* the whole decision picture. Every count stays in the line whatever is shown, so undecided work is never out of sight. A card shows its *Release* line with where the state comes from, and a milestone's card its release. All of it comes from `wbs.py` (`build_releases()` over `release_scope()`), never recomputed in the page.
 
   Two things make a wide chart readable rather than just correct: **rows alternate in tone**, because the eye travels a long way from a name to its bars and a hairline rule does not survive that trip; and a dashed **Today** line marks where now falls, which is the reference every other bar is read against. That line is computed when the page opens, not when it is generated, so it stays right without a refresh.
 

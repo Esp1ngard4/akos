@@ -490,6 +490,11 @@ def signal_scope(wbs, raid, metrics, window, as_of):
         if p > c:
             amber.append("%gh pulled in against %gh committed this sprint" % (p, c))
     ev = red + amber or ["No approved Change this sprint, no undecided Change overdue, every key deliverable scheduled"]
+    # The next release's scope is evidence, not a rule: it says
+    # how settled the scope is without moving the rating.
+    rel = release_facts(wbs)
+    if rel:
+        ev = ev + ["Next release " + release_line(rel)]
     return rate(red, amber), ev
 
 
@@ -1092,6 +1097,9 @@ def cmd_status(args):
     rec["show"] = show_of(rec["audiences"].get("comms"))
     rec["facts"]["sprint_progress"] = sprint_progress(window, as_of)
     rec["facts"]["milestones"] = milestone_facts(wbs, prev[1]["as_of"] if prev else None)
+    rel = release_facts(wbs)
+    if rel:
+        rec["facts"]["next_release"] = rel
     # What each communication was given to tell: its own map and
     # journeys, which export --comm uses in place of the key deliverables.
     told = told_views(wbs, as_of, rec["audiences"])
@@ -2495,6 +2503,33 @@ def milestone_facts(wbs, since):
     return {"reached_since_last_report": [dict(word(s), reached=s["actual"]) for s in reached],
             "next": dict(word(open_[0]), plan=open_[0]["plan"], baseline=open_[0]["baseline"],
                          rows_done="%d of %d" % (len(open_[0]["done"]), len(open_[0]["rows"]))) if open_ else None}
+
+
+def release_facts(wbs):
+    """The next planned release's scope, for the
+    summary and the On Scope evidence: how much is in it, moved, deferred and
+    still undecided, counted by wbs.py over Features and Deliverables with no
+    Feature beneath them. None when the register has no planned release."""
+    import wbs as WBS
+    data = getattr(wbs, "data", None) or {}
+    nxt = WBS.next_release(data)
+    if nxt is None:
+        return None
+    st = WBS.release_state(data, nxt)
+    c = st["counts"]
+    title = lambda i: (WBS.find(data, i) or {}).get("Title", str(i))
+    must = [title(i) for i in c["undecided"] if (WBS.find(data, i) or {}).get("Priority") == "Must"]
+    return {"release": st["id"], "title": st["title"], "baseline": st["baseline"], "plan": st["plan"],
+            "against": st["against"], "in": len(c["in"]), "done": len(st["done"]), "moved": len(c["moved"]),
+            "deferred": len(c["deferred"]), "undecided": len(c["undecided"]), "undecided_must": must}
+
+
+def release_line(f):
+    """The release facts as one line of On Scope evidence."""
+    return ("%s %s%s: %d in (%d done), %d moved, %d deferred, %d undecided%s"
+            % (f["release"], f["title"], " (baseline %s)" % f["baseline"] if f["baseline"] else "",
+               f["in"], f["done"], f["moved"], f["deferred"], f["undecided"],
+               "; Must still undecided: %s" % ", ".join(f["undecided_must"]) if f["undecided_must"] else ""))
 
 
 def journeys_html(journeys, ids=True):
