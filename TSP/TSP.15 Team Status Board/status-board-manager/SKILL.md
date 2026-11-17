@@ -61,7 +61,7 @@ A committed WBS row with no task gets one; every task of a row cancelled in the 
 
    | Proposal | What the product manager decides | Through |
    |---|---|---|
-   | `start`: a task moving on a row not started | Set it Implementing, with the earliest task date as `--actual-start` where given | `wbs.py set --status Implementing` |
+   | `start`: a task moving on a row not started | Set it Implementing, with the earliest task date as `--actual-start` where given. In a team, a row with no owner takes the one the proposal names, whoever holds most of its moving tasks (`wbs-manager` refuses to start a row nobody owns, operation 4g); when the board names none, ask | `wbs.py set --status Implementing [--owner …]` |
    | `close`: every live task Done | Close it. The closure note is drafted from each task's newest note, with the weakest task verdict as the row's (each task's verdict listed; the earlier entries reach the row as notes): **confirm each acceptance criterion with the product manager**, never take the board's verdict as the note | `wbs.py set --status Done --closure "…"` (`--actual-end` from the board's date) |
    | `blocked`: a task Blocked | A RAID issue, with an owner and a date to look again; Implementing if it had not started | `raid-manager` |
    | `unlinked`: a task with no WBS ID | Which WBS row it serves, linked; or new work: a pull-in (ask what it displaces), work outside the sprint, or not now. A new row's parent is asked, never guessed | `link`; or `wbs.py add`, then `wbs.py set --pulled-in` when it starts, then `link` |

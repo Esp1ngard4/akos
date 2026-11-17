@@ -253,17 +253,15 @@ def sprint_window(wbs_data, sprint=None, as_of=None):
 
 
 def record_facts(records, sprint):
-    """Capacity, fist of five and committed hours per area, from the sprint
-    record's planning block. Empty facts when there are no records to read."""
+    """Capacity (in total and per person), fist of five and committed hours
+    per area, from the sprint record's planning block. Empty facts when there are no records to read."""
     path = os.path.join(records, sprint + ".md") if records else ""
-    facts = {"available": None, "planned": None, "mood": None, "area": {}}
+    facts = {"available": None, "planned": None, "people": {}, "mood": None, "area": {}}
     if not path or not os.path.exists(path):
         return facts
     text = io.open(path, encoding="utf-8").read()
     planning = F91.block(text, "Planning") or ""
-    m = re.search(r"\*\*Capacity:\*\*\s*([\d.]+)h available\s*·\s*([\d.]+)h planned", planning)
-    if m:
-        facts["available"], facts["planned"] = float(m.group(1)), float(m.group(2))
+    facts.update(F91.capacity(planning))
     _, fist = F91.table(planning, "Fist of five")
     scores = [float(r["Score (1-5)"]) for r in fist
               if re.match(r"^\d(\.\d+)?$", r.get("Score (1-5)", ""))]
@@ -544,6 +542,106 @@ def signal_resources(metrics, facts, window, as_of):
     elif metrics is not None:
         ev.append("Nothing committed to this sprint in this register")
     return rate(red, amber), red + amber + ev
+
+
+# --- People, roles and leverage -------------------------------
+#
+# Leverage belongs to a person in a sprint, across all the sprint's projects:
+# the hours they delivered (estimates without AI) over the hours they had, as
+# the sprint record gives them. So the sprint update carries it; a project's status report shows hours by role and never leverage,
+# since a project's share of anyone's capacity would be an assumption.
+
+def people_sprint(wbss, records, sprint):
+    """Sprint-level figures across the registers given, capacity from the sprint record."""
+    import wbs as WBS
+    datas = [w.data for w in wbss]
+    cap = record_facts(records, sprint)
+    try:
+        f = WBS.people_figures(datas, sprint, cap.get("people"), cap.get("available"))
+    except ValueError as err:
+        f = WBS.people_figures(datas, sprint, cap.get("people"), cap.get("available"), defaults=False)
+        f["finding"] = str(err)
+    worked = [p for p in f["people"] if p["name"] != WBS.UNASSIGNED and p["h"]]
+    known = [p for p in worked if p.get("capacity")]
+    f["leverage"] = (round(sum(p["h"] for p in known) / sum(p["capacity"] for p in known), 1)
+                     if known and len(known) == len(worked) else None)
+    f["capacity_h"] = sum(p["capacity"] for p in known) if f["leverage"] is not None else None
+    f["colours"] = WBS.role_colours(datas)
+    f["lines"] = [WBS.person_line(p) for p in f["people"]]
+    return f
+
+
+def people_project(wbs, sprint):
+    """Project-level figures: hours by role per person, no capacity, no leverage."""
+    import wbs as WBS
+    f = WBS.people_figures([wbs.data], sprint, defaults=False)
+    for p in f["people"]:
+        for k in ("capacity", "capacity_from", "leverage"):
+            p.pop(k, None)
+    f["colours"] = WBS.role_colours([wbs.data])
+    f["lines"] = [WBS.person_line(p, leverage=False) for p in f["people"]]
+    return f
+
+
+def leverage_level(prev, now):
+    """Up is better: +1 from a tenth more leverage, +2 from half as much again."""
+    if not prev or now is None:
+        return None
+    r = now / prev
+    return 2 if r >= 1.5 else 1 if r >= 1.1 else -2 if r <= 1 / 1.5 else -1 if r <= 1 / 1.1 else 0
+
+
+def role_bar(roles, colours, total=None):
+    """One person's (or one sprint's) hours as a bar: a segment per role, as wide as its share."""
+    total = total or sum(h for _, h in roles) or 1
+    return '<div class="rs-bar">%s</div>' % "".join(
+        '<span style="flex:%g;background:%s" title="%s"></span>'
+        % (h, colours.get(r, "#8a8984"), e("%s %gh (%d%%)" % (r, h, round(100 * h / total))))
+        for r, h in roles if h > 0)
+
+
+def role_key(roles, colours):
+    return '<div class="rs-key">%s</div>' % "".join(
+        '<span><i style="background:%s"></i>%s</span>' % (colours.get(r, "#8a8984"), e(r)) for r in roles)
+
+
+def people_html(f, title, leverage=True):
+    """Who did the work, folded by default: the reader opens it if they want it.
+    Per person, leverage stands out as its own figure, the hours and capacity
+    beside it, then the role-share bar and each role with its hours. The
+    one-line form stays in the record's facts, for drafting the summary."""
+    if not f or not f.get("people"):
+        return ""
+    worked = [p for p in f["people"] if p["h"] or p.get("capacity")]
+    fig = lambda p: "%g×" % p["leverage"] if leverage and p.get("leverage") is not None else ""
+    peek = " · ".join("%s%s" % (e(p["name"]), " %s" % fig(p) if fig(p) else "") for p in worked)
+
+    def row(p):
+        head = ('<span class="rs-lev">%s</span><span class="small">leverage · %gh delivered on %gh available</span>'
+                % (fig(p), p["h"], p["capacity"])) if fig(p) else (
+               '<span class="small">%gh delivered%s</span>' % (p["h"], ", no capacity in the sprint record" if leverage else ""))
+        chips = "".join('<span class="rs-chip"><i style="background:%s"></i>%s <b>%gh</b></span>'
+                        % (f["colours"].get(r["role"], "#8a8984"), e(r["role"]), r["h"])
+                        for r in p["roles"] if r["h"] > 0)
+        return ('<div class="rs-row"><div class="rs-head"><span class="rs-name">%s</span>%s'
+                '<span class="small rs-n">%d role%s</span></div>%s<div class="rs-chips">%s</div></div>'
+                % (e(p["name"]), head, p["roles_played"], "" if p["roles_played"] == 1 else "s",
+                   role_bar([(r["role"], r["h"]) for r in p["roles"]], f["colours"], p["h"]), chips))
+    return ('<details class="rs-who"><summary><span class="rs-title">%s</span><span class="small">%s</span></summary>%s%s</details>'
+            % (e(title), peek, "".join(row(p) for p in worked),
+               '<p class="muted small">%s</p>' % e(f["finding"]) if f.get("finding") else ""))
+
+
+def leverage_tile(f, prev_sprint=None, prev_lev=None):
+    lev = f.get("leverage") if f else None
+    sub = ("%gh on %gh" % (f["delivered_h"], f["capacity_h"]) if lev is not None
+           else "no capacity in the sprint record")
+    if prev_lev is not None and lev is not None:
+        sub += " · was %g×" % prev_lev
+    return ('<div class="mini"><div class="label">Leverage</div><div class="value">%s %s</div>'
+            '<div class="sub">%s</div></div>'
+            % ("-" if lev is None else "%g×" % lev, trend_chip(leverage_level(prev_lev, lev), prev_sprint)
+               if lev is not None and prev_lev else "", e(sub)))
 
 
 def mood(facts):
@@ -1057,6 +1155,12 @@ def cmd_status(args):
         rating, ev = fn()
         signals[key] = {"proposed": rating, "evidence": ev, "confirmed": None,
                         "reason": None, "confirmed_on": None}
+    # Who did the project's work this sprint, by role: evidence on Resources
+    # that never moves its rating, and no leverage - a project's share of
+    # anyone's capacity would be an assumption.
+    ppl = people_project(wbs, sprint)
+    if ppl["delivered_h"]:
+        signals["resources"]["evidence"] = signals["resources"]["evidence"] + ppl["lines"]
     mo = mood(facts)
     if mo:
         signals["mood"] = {"proposed": mo["proposed"], "evidence": mo["evidence"],
@@ -1089,11 +1193,12 @@ def cmd_status(args):
            "risks": top_risks(raid, as_of), "milestones": milestone_map(wbs, as_of),
            "calendar": {"projects": [calendar_map(wbs, as_of)]},
            "journeys": journeys_for(wbs, sorted(i["ID"] for i in wbs.open_key_deliverables())),
-           "metrics": metrics, "outcome": outcome,
+           "metrics": metrics, "outcome": outcome, "people": ppl,
            "audiences": audiences(prjmgm, wbs.scope, "status-report"),
            "summary": {"text": None, "confirmed_on": None}}
     rec["facts"] = status_facts(wbs, raid, sprint, facts, rec["risks"])
     rec["facts"]["outcome"] = outcome_facts(outcome)
+    rec["facts"]["people"] = ppl["lines"]
     rec["show"] = show_of(rec["audiences"].get("comms"))
     rec["facts"]["sprint_progress"] = sprint_progress(window, as_of)
     rec["facts"]["milestones"] = milestone_facts(wbs, prev[1]["as_of"] if prev else None)
@@ -1298,6 +1403,14 @@ def cmd_sprint(args):
            "board": sprint_board(wbss, sprint),
            "summary": {"text": None, "confirmed_on": None}}
     rec["facts"] = update_facts(last, this, committed, wbss, raid, risks, facts)
+    # Who did the last sprint's work, in which roles, against the hours they
+    # had: sprint-level, across every project the update spans.
+    ppl = people_sprint(wbss, records, prev)
+    if idx >= 2:
+        before = cal[idx - 2]["Sprint"]
+        ppl["previous"] = {"sprint": before, "leverage": people_sprint(wbss, records, before)["leverage"]}
+    rec["people"] = ppl
+    rec["facts"]["people"] = ppl["lines"]
     # What each communication carrying the update was given to tell.
     told = sprint_told(wbss, folders, as_of)
     if told:
@@ -1725,6 +1838,26 @@ footer { color:var(--muted); font-size:11px; margin-top:8px; }
 .sum-text { font-size:14px; line-height:1.6; }
 .minis { display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-bottom:12px; }
 .mini { border:1px solid var(--border); border-radius:8px; padding:8px 10px; }
+.minis3 { display:grid; grid-template-columns:repeat(3, 1fr); gap:10px; margin-bottom:12px; }
+@media (max-width:520px) { .minis3 { grid-template-columns:1fr; } }
+.rs-who { margin-top:12px; border-top:1px solid var(--grid); padding-top:8px; }
+.rs-who summary { cursor:pointer; display:flex; flex-wrap:wrap; align-items:baseline; gap:4px 10px; list-style:none; }
+.rs-who > summary::-webkit-details-marker { display:none; }
+.rs-who > summary::before { content:"▸"; color:var(--muted); font-size:11px; }
+.rs-who[open] > summary::before { content:"▾"; }
+.rs-title { font-size:12px; font-weight:700; letter-spacing:.06em; text-transform:uppercase; }
+.rs-row { padding:10px 0; border-bottom:1px solid var(--grid); }
+.rs-row:last-child { border-bottom:0; }
+.rs-head { display:flex; flex-wrap:wrap; align-items:baseline; gap:4px 10px; }
+.rs-name { font-weight:600; font-size:14px; }
+.rs-lev { font-size:22px; font-weight:700; line-height:1; }
+.rs-n { margin-left:auto; }
+.rs-chips { display:flex; flex-wrap:wrap; gap:4px 12px; font-size:12px; }
+.rs-chip i { display:inline-block; width:10px; height:10px; border-radius:2px; margin-right:4px; vertical-align:-1px; }
+.rs-bar { display:flex; gap:2px; height:12px; border-radius:4px; overflow:hidden; margin:6px 0; }
+.rs-bar span { min-width:3px; }
+.rs-key { display:flex; flex-wrap:wrap; gap:4px 12px; font-size:11px; color:var(--muted, #6b7280); margin-top:6px; }
+.rs-key i { display:inline-block; width:10px; height:10px; border-radius:2px; margin-right:4px; vertical-align:-1px; }.fs-bar span { background:var(--s1); min-width:2px; }
 .mini .label { font-size:11px; color:var(--ink2); }
 .mini .value { font-size:20px; font-weight:650; }
 .mini .sub { font-size:11px; color:var(--muted); }
@@ -2665,10 +2798,12 @@ def render_status(rec):
     first = "" if rec.get("previous") else '<span class="small">First confirmed report of this scope: no trend yet.</span>'
     tip = info_tip(e("Overall is the worst of the four; Mood is shown but not counted. Green: %s. Amber: %s. Red: %s."
                      % (MEANING["green"], MEANING["amber"], MEANING["red"])))
+    who = people_html(rec.get("people") if (rec.get("people") or {}).get("delivered_h") else None,
+                      "Resources: who did the work this sprint, by role", leverage=False)
     e4 = ('<section class="card"><h2>Essential 4%s</h2><div class="overall"><strong>Overall</strong>%s%s %s</div>'
-          '<div class="e4">%s</div></section>'
+          '<div class="e4">%s</div>%s</section>'
           % (tip, status_chip(overall), "" if all_confirmed else '<span class="proposed">proposed</span>', first,
-             "".join(cells)))
+             "".join(cells), who))
 
     def lst(items, empty):
         if not items:
@@ -2770,16 +2905,23 @@ def render_update(rec):
     def stat(label, value, sub=""):
         return '<div class="mini"><div class="label">%s</div><div class="value">%s</div><div class="sub">%s</div></div>' % (e(label), e(value), e(sub))
 
-    last_stats = '<div class="minis">%s%s</div>' % (
+    ppl = rec.get("people")
+    pv = (ppl or {}).get("previous") or {}
+    # The sprint's figures on one row; who did the work comes last, after the
+    # goals and the pieces delivered, so it does not read as the goals' heading.
+    last_stats = '<div class="minis%s">%s%s%s</div>' % (
+        "3" if ppl else "",
         stat("Goals met", "%d of %d" % (met["Yes"], len(lg)) if lg else "-",
              ("%d partly, %d not" % (met["Partial"], met["No"])) if lg else "no goals recorded"),
-        stat("Delivered", "%gh" % lm["delivered"]["h"], "%d items · %gh committed" % (lm["delivered"]["n"], lm["committed"]["h"])))
+        stat("Delivered", "%gh" % lm["delivered"]["h"], "%d items · %gh committed" % (lm["delivered"]["n"], lm["committed"]["h"])),
+        leverage_tile(ppl, pv.get("sprint"), pv.get("leverage")) if ppl else "")
     pieces = "".join("<li>%s <span class='small'>%s</span></li>" % (e(d["title"]), e(d["scope"]))
                      for d in last["delivered"][:5])
-    last_html = ('<section class="card"><h2>Last sprint · %s</h2>%s%s%s</section>'
+    last_html = ('<section class="card"><h2>Last sprint · %s</h2>%s%s%s%s</section>'
                  % (e(last["sprint"]), last_stats,
                     "".join(goal_card(g, True) for g in lg) or '<p class="muted">No goals recorded.</p>',
-                    ('<h2 style="margin-top:12px">Main pieces delivered</h2><ul class="list">%s</ul>' % pieces) if pieces else ""))
+                    ('<h2 style="margin-top:12px">Main pieces delivered</h2><ul class="list">%s</ul>' % pieces) if pieces else "",
+                    people_html(ppl, "Who did the work, by role")))
 
     tg = this["goals"]
     hours = this.get("hours") or {}

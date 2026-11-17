@@ -33,10 +33,20 @@ def ok(cond, what, detail=""):
         sys.exit(1)
 
 
+STDERR_ON_SUCCESS = []
+
+
 def run(script, *args):
+    """(ok, output). A command's answer is its stdout; stderr joins it only when
+    the command failed, where it carries the refusal. Anything a successful
+    command writes to stderr (a warning from the interpreter, say) is kept
+    apart and checked at the end, so it can never corrupt the JSON a caller
+    parses, and is reported as what it is."""
     p = subprocess.run([sys.executable, script] + list(args), capture_output=True, text=True,
                        encoding="utf-8", env=ENV)
-    return p.returncode == 0, p.stdout + p.stderr
+    if p.returncode == 0 and p.stderr.strip():
+        STDERR_ON_SUCCESS.append("%s %s: %s" % (os.path.basename(script), " ".join(args[:1]), p.stderr.strip()[:300]))
+    return p.returncode == 0, p.stdout if p.returncode == 0 else p.stdout + p.stderr
 
 
 def board(*args):
@@ -169,6 +179,21 @@ def main():
         start2 = next(p for p in props if p["kind"] == "start" and p["id"] == "2")
         ok([t["task"] for t in start2["tasks"]] == ["Login form", "Login tests"], "the row's tasks are listed with it", start2)
         ok(("start", "3") in k, "one task moving starts its WBS row", props)
+        # In a team, wbs.py refuses to start a row nobody owns, so the board
+        # names the owner: whoever holds most of the row's moving tasks.
+        tdata, tb = B.R.load(reg), B.load(path)
+        tdata["team"] = [{"Name": "Sam"}, {"Name": "Kim"}]
+        for r in tb["rows"]:
+            if r.get("Task") == "Signup page":
+                r["Owner"] = "Kim"
+        tprops = B.proposals(tdata, sprint, tb)
+        s3 = next((p for p in tprops if p["kind"] == "start" and p["id"] == "3"), {})
+        s4 = next((p for p in tprops if p["kind"] == "start" and p["id"] == "4"), {})
+        ok(s3.get("owner") == "Kim" and "--owner Kim" in s3.get("say", "")
+           and s4.get("owner") is None and "the board's tasks name none" in s4.get("say", ""),
+           "in a team, a start names the owner from the board's tasks, or says none is named", (s3, s4))
+        ok(next(p for p in props if p["kind"] == "start" and p["id"] == "3").get("owner") is None,
+           "with no team, a start names no owner", props)
         ok(("blocked", "4") in k and ("start", "4") in k, "a blocked task offers a RAID issue, and starts its row", props)
         ok(("back", "5") in k, "every task To do on an Implementing row is asked about", props)
         ok(("reopened", "6") in k, "a task open on a Done row is asked about", props)
@@ -239,6 +264,8 @@ def main():
         ok(good and os.path.exists(arch) and B.live_board(reg, nxt), "a consolidated board is archived when the next is set up", out)
         good, out = board("find", tmp)
         ok(good and nxt in out and "Archive" not in out, "find lists the live board, not the archive", out)
+        ok(not STDERR_ON_SUCCESS, "no command that succeeded wrote to stderr (a warning breaks a caller's JSON)",
+           "\n".join(STDERR_ON_SUCCESS))
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     print("All checks passed.")

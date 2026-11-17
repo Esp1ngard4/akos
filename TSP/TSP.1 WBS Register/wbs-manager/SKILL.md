@@ -77,6 +77,7 @@ A register is one JSON file: a `meta` envelope plus named collections of rows. `
 - **Rows omit their empty fields.** Do not write `null` or `""` to mean "no value"; leave the key out. `meta.settings.fields` carries the canonical field order for rendering a rectangular table.
 - **`milestones` are named, dated events beside the rows** (`ID` M1…, `Title`, `Stage`, `Baseline`, `Description`, `Status`, `Comments`), reached when the rows naming them are done: operation 4d.
 - **`releases` are scope commitments beside the rows** (`ID` R1…, `Title`, `Baseline`, `Description`, `Status`, `Shipped On`, `Comments`): what goes out together, decided on rows and milestones: operation 4f.
+- **`team` is the core team** (`Name`, `Capacity`, `Status`, `Left On`): the names `Owner` holds and each one's default hours per sprint. Everyone else involved belongs in the stakeholder register: operation 4g.
 - **`schedule_log` is why a date moved**, one row per change. Structured rather than free text, because the slip count has to be countable.
 - **`sprints` is the imported calendar**, not a locally-authored one — see "Sprints" below. Absent, or empty, means the project is not run in sprints, and sprint IDs then go unvalidated rather than being rejected.
 - **A register may carry extra collections** beyond `items` and `sprints` when a project has structured data that belongs with its WBS. The dashboard reads `items` only.
@@ -126,9 +127,10 @@ The noun/verb column is the quickest test in practice: deliverables and features
 | Key Deliverable | No | `Y`/`N`. **Curation, not classification** — it marks what earns a line in an executive report, which is a smaller set than everything with `Class: Product`. Valid only on `Deliverable` and `Feature` rows, since a Story or Task names activity and activity cannot be reported as a deliverable. |
 | Description | No | What needs to be done |
 | Acceptance Criteria | No | How completion is verified |
-| Owner | No | Person responsible |
+| Owner | No | Who did, or does, the work: a name on the register's team. A row without one takes its nearest ancestor's, else the team's only active member (`effective_owner()`), never written. See operation 4g |
 | Estimated Effort (h) | No | Hours estimate (see "Estimating" above) |
 | Category | No | The project's own grouping of its work, from the register's list (`wbs.py categories`; free text without one). Set it on the deliverables: a row without one inherits its nearest categorised ancestor's. See operation 4e |
+| Role | No | Who would traditionally do the row's work (*Tech lead*, *Backend engineer*), from the register's role list (`wbs.py roles`; free text without one). One per row: the role doing most of the work absorbs the rest (operation 4g). Inherited like Category. See operation 4g |
 | Status | Yes | Portfolio Backlog / Funnel / Not Started / Implementing / Done / Cancelled |
 | Priority | No | Must / Should / Could / Won't (MoSCoW) |
 | Baseline Start / End | No | The original commitment. **Write-once** — `set` refuses to overwrite one; `rebaseline` is the verb. A parent may carry its own. |
@@ -445,6 +447,43 @@ python <skill-path>/scripts/wbs.py release set|rebaseline|note|ship|drop "<regis
 
 The status report's *On Scope* reads the next release's counts (`reporting`), and grooming works down its Undecided rows (`sprint-facilitator`).
 
+### 4g. Roles, the team and the people figures
+
+A row's **Role** is who would traditionally do its work; its **Owner** is who did. Together with the estimates, which are effort without AI, they show how many roles a person plays and how far they are leveraged.
+
+```bash
+python <skill-path>/scripts/wbs.py roles "<register>" --template software             # seed an empty list: software, renovation, content, consulting, generic
+python <skill-path>/scripts/wbs.py roles "<register>" "Product manager" "Tech lead" "Engineer"   # set it, in order; no names prints it
+python <skill-path>/scripts/wbs.py roles "<register>" --untagged                       # open Features and Deliverables with no role
+python <skill-path>/scripts/wbs.py set "<register>" --id 12 --role "Tech lead"
+python <skill-path>/scripts/wbs.py team add|set|list "<register>" "Ana" [--capacity 40] [--left DATE]
+python <skill-path>/scripts/wbs.py people "<register>"... --sprint S26.Q4.3 [--capacity "Ana=40" | --capacity 40] [--json]
+python <skill-path>/scripts/wbs.py people "<register>"... --backlog [--json]
+```
+
+- **The role list is the register's own**, seeded from a template by project type (`references/role-templates.json`; `create_wbs.py --roles` seeds a new register) and edited from there. It is held like Category: refused outside the list, a list that drops a role in use refused, free text without a list. **Tag the deliverables and features**: a row without a role takes its nearest ancestor's (`effective_role()`), never stored. Propose roles from the work; the user validates them.
+- **The team is the core team**, three to five people, listed in the register. `Owner` names one of them (`check` warns otherwise); a row without an owner takes its nearest ancestor's, else the only active member's (`effective_owner()`), so a one-person register needs no owners typed. One owner per row: whoever does most of it.
+- **Granularity is kept in balance.** A row mixing roles takes the role doing most of its work, and the others' share is absorbed into it. Split a row only where the other role's part would be a Story on its own (independently valuable and verifiable) and a real share of the effort, roughly a third or more; never to make the figures exact. The figures then show each person's main kind of work, not every hour's, which is the trade for a register that stays readable.
+- **`people --sprint`** gives each person's delivered hours by role, the roles played, capacity with its source, and leverage (delivered hours ÷ capacity). The hours are the ones `metrics` counts as delivered, leaves at their estimates, so they add up to the sprint's delivered hours; untagged work shows under *No role* and is named. Across registers, capacity is counted once, and two registers giving one person different defaults are refused unless the sprint's figure settles it.
+- **Capacity is the hours a person has for this work in that sprint**, partial availability included, and comes from the sprint record (`--capacity`, passed by `reporting`; a bare number is a solo record's one line). The team's `Capacity` is only the fallback.
+- **Leverage is sprint-level only**: a person's, across every project the sprint holds. A project view shows hours by role and never leverage, since a project's share of anyone's capacity would be an assumption.
+- **`people --backlog`** gives the open work's hours by role: the team the remaining work would traditionally need.
+- **A role's colour** comes from `role_colours()` (the list's order in a validated palette), so the dashboard and the reports agree.
+
+**When they are set.** Every way a row comes into being or changes hands has one answer, and the tool holds to it:
+
+| Trigger | Role | Owner |
+|---|---|---|
+| **A row is added** (a breakdown at grooming, a pull-in, an ad hoc capture, reopening a parent) | The agent proposes it with the estimate; the user validates it. Set it only where it differs from what the row would inherit: on Deliverables and Features as a rule, on a Story when its work differs. `add` says so when the new row has no role, own or inherited | One person: nothing, the fallback names them. A team: whoever will do it, if known |
+| **Planning commits it** | - | A team: every committed row has an owner; ask for the ones without |
+| **Work starts** (Implementing) | - | A team: refused with no owner, own or inherited, until `--owner` names one |
+| **It closes** | Corrected if the work turned out to be another role's | Corrected if someone else did it: the figures credit the owner |
+| **A split** | Copied to the new piece | Copied |
+| **Grooming** | `roles --untagged` lists the open Features and Deliverables with none, Musts first; tag them | - |
+| **The close-out** | Delivered work under *No role* is named and tagged (`sprint-facilitator`) | - |
+
+`check` adds: a role outside the list (error); an Owner off the team, and a row in the running sprint with no role or, in a team, no owner (warnings). `migrate` registers the `team` collection and the empty `role` list.
+
 ### 5. Generate dashboard
 ```bash
 python <skill-path>/scripts/refresh_wbs.py "<register.json>" "<output-html-path>" "<project-name>"
@@ -457,10 +496,11 @@ Generates a self-contained HTML file with:
   - **Which sprint is current is decided when the page opens**, from the calendar, like the Roadmap's Today line, so it stays right between refreshes. A picker shows any other sprint. While today's sprint has cards, the dashboard opens on this tab.
   - **Read-only**, like the rest of the dashboard: a card moves through `wbs.py set`. One project per dashboard: a sprint that spans several projects is a cross-project report's job, not the dashboard's.
   - **A card sits where it stood in the sprint shown, not where it stands today.** Done means done in that sprint. Once the close-out has begun (the first decision recorded for the sprint, even a day early) or from the sprint's last day, whichever comes first, the board adds a fourth column, **Closed out**: the cards it let go, each with a badge saying what became of them (*carried → S*, *landed → S*, *parked*, *dropped*; for sprints before the closeout rule, *done in S* or *in S*). A card dropped there stays on that board, struck through, whatever the Cancelled toggle says; a parked card raises no Portfolio Backlog flag. For a sprint held to the rule, a card still in To do or Doing is flagged *to decide* while the close-out runs and *no decision* once the sprint has ended, and a line above the board counts the close-out's progress (*3 of 8 unfinished cards decided · 5 to go*, then *Close-out complete*). Regenerate the dashboard as the close-out goes to watch it. The card's detail shows its **journey** across sprints (`S1 carried → S2 · S2 parked · S3 done`). Placement comes from `refresh_wbs.sprint_state`, from the register, never recomputed in the page.
-- **Sprints tab** — the history view: every sprint with work, newest first, the running one open and older ones folded to their figures; each header is the Current Sprint strip from `wbs.py metrics`, rows grouped Committed / Carried in / Pulled in / Closed here with a link to the parent
+- **Sprints tab** — the history view: every sprint with work, newest first, the running one open and older ones folded to their figures; each header is the Current Sprint strip from `wbs.py metrics`, rows grouped Committed / Carried in / Pulled in / Closed here with a link to the parent. An open sprint shows **hours delivered by person and role**: a bar per person, with hours and roles played, and no leverage (operation 4g)
 - **Breakdown tab: effort rolls up bottom-up.** A parent's effort is its leaves' sum and its progress is over its leaves - never its own estimate added on top. Where a parent carries its own estimate it shows as the original one, with the difference (*est. 10h → 27h (+17h)*); unestimated leaves are counted (*2 of 7 unestimated*), never filled in.
 - **Verification tab** — every requirement (Feature and Story) with the deliverable and parent it traces to, how many acceptance criteria it states, and its verification read from its closure note: *verified*, *partly met*, *not met*, *no verdict*, *open*, or *referred* (a row split from another keeps its verdict there). A gap shows where its follow-up went. Flags: committed or staged with no AC; closed with no AC verdict (since the register's `meta.settings.closure_notes_from` date, where set); partly or not met with no follow-up. This is a traceability matrix's verified column, read from the closure notes rather than kept by hand, and the drill-down behind the status report's *On Quality*.
-- **Analytics tab** — committed against delivered hours per sprint with the velocity (average delivered, last three ended sprints), then status, priority and type distributions
+- **Analytics tab** — committed against delivered hours per sprint with the velocity (average delivered, last three ended sprints); **delivered by role** per sprint, stacked, with the roles played over each column and a person picker for a team; the **open work by role**; then status, priority and type distributions
+- **Roles and owners across the views** — a role badge on a Breakdown row that sets its own, on every sprint card and table row (dashed when inherited), and a Role filter beside Category. An inherited owner shows muted, with where it comes from. The figures come from `wbs.py` (`build_people()` over `people_figures()`), never recomputed in the page
 - **Roadmap tab** — baseline, plan and actual as three bars per row, with a **zoom control** (day / month / quarter / sprint). **Slip is drawn, not listed** — a hatched band runs from where a row was promised to where it now lands, red when late and green when early, dashed at the promise and arrowed at the landing. It reads as the distance it is, costs no column, and appears on no row that never had a baseline to miss. A row that moved more than once carries the count; the full phrase is on hover.
 
   **Milestones head the roadmap** in a lane of their own: a hollow diamond at the baseline, a filled one at the plan or the date reached (green reached, red late), the same slip band between them, and the stage and state beside the title. A faint guide runs down the chart at each milestone's date, so the bars that met it line up against it. A dropped milestone is not drawn. Releases share the lane as squares, the same way. The **Deliverables tab** adds a *Next milestone* column once any deliverable has milestones beneath it: the first not yet reached, with its plan and state.
@@ -485,9 +525,9 @@ Save the HTML alongside the register (same folder) as `WBS Dashboard.html`.
 
 ### 6. Create a new WBS for a project
 ```bash
-python <skill-path>/scripts/create_wbs.py "<output-path>.json" "<project-name>"
+python <skill-path>/scripts/create_wbs.py "<output-path>.json" "<project-name>" [--roles software]
 ```
-Builds an empty register — schema, field order and vocabularies, zero rows. It refuses to overwrite an existing file without `--force`.
+Builds an empty register — schema, field order and vocabularies, zero rows, an empty team. `--roles` seeds the role list from a template (operation 4g); then add the core team with `wbs.py team add`. It refuses to overwrite an existing file without `--force`.
 
 ## Status Values
 

@@ -1,0 +1,26 @@
+{
+  "about": "Starting role lists by project type, for a register's role vocabulary (wbs.py roles --template, create_wbs.py --roles). A role is who would traditionally do a row's work. The register keeps its own copy and edits it; nothing reads these again after seeding.",
+  "templates": {
+    "software": {
+      "for": "Building an application or a tool: product, design, code, data, quality, operations",
+      "roles": ["Product manager", "Tech lead", "Data modeler", "Backend engineer", "Frontend engineer",
+                "Full-stack engineer", "QA engineer", "DevOps engineer", "UX designer", "Technical writer"]
+    },
+    "renovation": {
+      "for": "Building or renovating a house or a structure",
+      "roles": ["Client", "Architect", "Engineer", "Project manager", "Contractor", "Procurement"]
+    },
+    "content": {
+      "for": "Writing, publishing and distributing content",
+      "roles": ["Editor", "Writer", "Designer", "Distribution"]
+    },
+    "consulting": {
+      "for": "Delivering a change or a solution for a client",
+      "roles": ["Engagement lead", "Business analyst", "Solution architect", "Developer", "Change manager"]
+    },
+    "generic": {
+      "for": "Anything else; rename the roles to fit",
+      "roles": ["Project manager", "Product manager", "Analyst", "Specialist", "Writer"]
+    }
+  }
+}

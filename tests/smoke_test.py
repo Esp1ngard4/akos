@@ -958,6 +958,144 @@ def test_release_scope(root, scratch):
           report.release_facts(report.Wbs(bare)) is None)
 
 
+def test_roles_and_people(root, scratch):
+    """Work roles, the core team and leverage: a row's role from the register's
+    list, inherited; the owner falling back to the only member; the people
+    figures; when roles and owners are set; the record's capacity by person;
+    leverage at the sprint level only."""
+    import importlib, json
+    from datetime import date, timedelta
+    print("\nRoles, the team and leverage")
+    tsp = os.path.join(root, "TSP")
+    scripts = os.path.join(tsp, "TSP.1 WBS Register", "wbs-manager", "scripts")
+    wbs, refresh = os.path.join(scripts, "wbs.py"), os.path.join(scripts, "refresh_wbs.py")
+    record_py = os.path.join(tsp, "TSP.8 Sprint Ceremonies", "sprint-facilitator", "scripts", "sprint_record.py")
+    work = os.path.join(scratch, "roles")
+    os.makedirs(work, exist_ok=True)
+    reg = os.path.join(work, "WBS Roles.json")
+    run_raw([os.path.join(scripts, "create_wbs.py"), reg, "Roles", "--roles", "software"], work)
+    data = json.load(open(reg, encoding="utf-8"))
+    check("roles: create --roles seeds the list, the team is empty",
+          data["meta"]["settings"]["vocabularies"]["role"][:2] == ["Product manager", "Tech lead"]
+          and data["team"] == [])
+    t = date.today()
+    data["sprints"] = [{"Sprint": "S1", "Starts": (t - timedelta(days=20)).isoformat(),
+                        "Ends": (t - timedelta(days=7)).isoformat()},
+                       {"Sprint": "S2", "Starts": (t - timedelta(days=6)).isoformat(),
+                        "Ends": (t + timedelta(days=7)).isoformat()}]
+    base = {"Class": "Product", "Nature": "Build"}
+    done = lambda i, title, h, **kw: dict(base, ID=i, Title=title, Type="Story", Status="Done",
+                                          **dict({"Sprint Planned": "S1", "Sprint Ended": "S1",
+                                                  "Estimated Effort (h)": h}, **kw))
+    data["items"] = [dict(base, ID=1, Title="App", Type="Deliverable", Status="Implementing", Role="Tech lead"),
+                     dict(base, ID=2, Title="API", Type="Feature", Status="Implementing", Parent=1,
+                          Role="Backend engineer"),
+                     done(3, "Endpoint", 3, Parent=2), done(4, "Test plan", 2, Parent=1, Role="QA engineer"),
+                     dict(base, ID=5, Title="Loose", Type="Deliverable", Status="Implementing"),
+                     done(6, "Untagged work", 1, Parent=5),
+                     done(7, "Schema", 4, Parent=2, Owner="Rui", Role="Data modeler"),
+                     dict(base, ID=8, Title="Open story", Type="Story", Status="Not Started", Parent=2,
+                          **{"Estimated Effort (h)": 5, "Sprint Planned": "S2"}),
+                     dict(base, ID=9, Title="Open, untagged", Type="Story", Status="Not Started", Parent=5,
+                          **{"Sprint Planned": "S2"})]
+    json.dump(data, open(reg, "w", encoding="utf-8"), indent=2)
+    ok, out = run_raw([wbs, "set", reg, "--id", "4", "--role", "Wizard"], work)
+    check("roles: a role outside the list is refused", not ok and "not in vocabulary" in out, out)
+    run_raw([wbs, "team", "add", reg, "Ana", "--capacity", "10"], work)
+    ok, out = run_raw([wbs, "people", reg, "--sprint", "S1", "--json"], work)
+    ok2, out2 = run_raw([wbs, "metrics", reg, "--sprint", "S1", "--json"], work)
+    f, m = json.loads(out), json.loads(out2)
+    by = {p["name"]: p for p in f["people"]}
+    check("people: hours add up to the sprint's delivered hours",
+          f["delivered_h"] == m["delivered"]["h"] == 10, out[-300:])
+    check("people: the only member owns what no one else does, roles by hours",
+          [r["role"] for r in by.get("Ana", {}).get("roles", [])] == ["Backend engineer", "QA engineer", "No role"]
+          and by["Ana"]["roles_played"] == 2 and by["Rui"]["h"] == 4, str(by)[:300])
+    ok, out = run_raw([wbs, "people", reg, "--sprint", "S1", "--capacity", "Ana=3,Rui=2"], work)
+    check("people: the record's capacity comes first, with leverage",
+          "Ana: 6h across 2 roles" in out and "against 3h (record), 2x" in out, out)
+    ok, out = run_raw([wbs, "roles", reg, "--untagged"], work)
+    check("roles: --untagged lists what grooming should tag", ok and "Loose" in out and "App" not in out, out)
+    run_raw([wbs, "team", "add", reg, "Rui"], work)
+    ok, out = run_raw([wbs, "set", reg, "--id", "8", "--status", "Implementing"], work)
+    check("owner: starting unowned work in a team is refused", not ok and "--owner" in out, out)
+    ok, out = run([wbs, "set", reg, "--id", "8", "--status", "Implementing", "--owner", "Rui"], work)
+    check("owner: with --owner it starts", ok, out)
+    ok, out = run_raw([wbs, "add", reg, "Under Loose", "--parent", "5", "--owner", "Rui"], work)
+    check("roles: add says when a new row has no role", "No role, own or inherited" in out, out)
+    ok, out = run_raw([wbs, "check", reg], work)
+    check("check: a running-sprint row with no role or owner is warned",
+          "item 9: in S2 with no role" in out and "item 9: in S2 with no owner" in out, out[-400:])
+    html = os.path.join(work, "WBS Dashboard.html")
+    run_raw([refresh, reg, html, "Roles"], work)
+    page = open(html, encoding="utf-8").read()
+    check("dashboard: role badges, filter, People panel, Analytics by role",
+          all(s in page for s in ("function roleBadge(", "setRole(this.value)", "peoplePanel(s.Sprint)",
+                                  "${roleTrend()}", "function backlogByRole(")) and "leverage" not in page.lower())
+
+    records = os.path.join(work, "Records")
+    run_raw([record_py, "plan", records, "S1", "--people", "Ana, Rui"], work)
+    text = open(os.path.join(records, "S1.md"), encoding="utf-8").read()
+    check("record: a team's plan gets a Capacity by person table",
+          "### Capacity by person" in text and "| Rui |  |" in text)
+    text = (text.replace("_h available_ · _h planned_", "5h available · 6h planned")
+            .replace("| Ana |  |", "| Ana | 3h |").replace("| Rui |  |", "| Rui | 2 |"))
+    open(os.path.join(records, "S1.md"), "w", encoding="utf-8").write(text)
+    rep_scripts = os.path.join(tsp, "TSP.10 Reporting", "reporting", "scripts")
+    sys.path.insert(0, rep_scripts)
+    try:
+        for name in ("report", "wbs"):
+            sys.modules.pop(name, None)
+        report = importlib.import_module("report")
+    finally:
+        sys.path.remove(rep_scripts)
+    w = report.Wbs(reg)
+    ps = report.people_sprint([w], records, "S1")
+    check("report: sprint-level leverage from the record's capacity by person",
+          ps["leverage"] == 2.0 and {p["name"]: p["capacity"] for p in ps["people"]
+                                     if p["name"] != "Unassigned"} == {"Ana": 3.0, "Rui": 2.0},
+          str(ps)[:300])
+    pj = report.people_project(w, "S1")
+    flat = report.people_html(pj, "Who", leverage=False)
+    check("report: a project shows hours by role, never leverage",
+          not any("leverage" in p for p in pj["people"]) and "rs-lev" not in flat and "<details" in flat)
+    page = report.people_html(ps, "Who") + report.leverage_tile(ps, "S0", 1.2)
+    check("report: the sprint update's block is folded, leverage standing out",
+          '<span class="rs-lev">2×</span>' in page and 'class="trend' in page)
+    sys.modules.pop("wbs", None)
+    sys.path.insert(0, scripts)
+    try:
+        W = importlib.import_module("wbs")
+    finally:
+        sys.path.remove(scripts)
+    check("split: the new piece keeps the role", "Role" in W.SPLIT_COPY)
+
+
+def test_no_compile_warnings(root, scratch):
+    """No script warns when it is compiled. Python prints a compile warning (an
+    invalid escape sequence, say) to stderr the first time a module is compiled,
+    which is exactly a fresh install, and a caller reading the script's output
+    as JSON then reads the warning too."""
+    import warnings
+    print("\nNo compile warnings")
+    bad = []
+    for base, dirs, files in os.walk(root):
+        dirs[:] = [d for d in dirs if d not in (".git", "__pycache__")]
+        for name in files:
+            if not name.endswith(".py"):
+                continue
+            path = os.path.join(base, name)
+            with open(path, encoding="utf-8") as fh:
+                src = fh.read()
+            with warnings.catch_warnings():
+                warnings.simplefilter("error")
+                try:
+                    compile(src, path, "exec")
+                except (SyntaxError, SyntaxWarning, DeprecationWarning) as err:
+                    bad.append("%s: %s" % (os.path.relpath(path, root), err))
+    check("compile: every script compiles with warnings as errors", not bad, "\n      ".join(bad))
+
+
 def test_shared_modules(root, scratch):
     """Modules copied into every skill folder must be identical.
 
@@ -3531,6 +3669,8 @@ def main():
         test_closeout(root, scratch)
         test_milestones(root, scratch)
         test_release_scope(root, scratch)
+        test_roles_and_people(root, scratch)
+        test_no_compile_warnings(root, scratch)
         test_content_system(root, scratch)
         test_notebook_manager(root, scratch)
         test_sprint_ceremonies(root, scratch)

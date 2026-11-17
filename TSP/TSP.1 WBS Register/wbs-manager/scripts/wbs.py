@@ -63,6 +63,9 @@ import create_wbs as C                                          # noqa: E402
 ITEMS = "items"
 SPRINTS = "sprints"
 SCHEDULE_LOG = "schedule_log"
+TEAM = "team"
+NO_ROLE = "No role"
+UNASSIGNED = "Unassigned"
 # The multi-word field names, named once. A typo in one reads as an empty
 # field and fails silently; a typo in a constant's name fails at once.
 # One-word names (ID, Parent, Status, Type...) stay literal (WP219).
@@ -270,7 +273,8 @@ def ancestors(data, start):
 VOCAB_FIELDS = (("Type", "type"), ("Class", "class"), ("Nature", "nature"),
                 ("Delivers", "delivers"), ("Status", "status"),
                 ("Priority", "priority"), ("Horizon", "horizon"),
-                ("Category", "category"), (KEY_DELIVERABLE, "key deliverable"))
+                ("Category", "category"), ("Role", "role"),
+                (KEY_DELIVERABLE, "key deliverable"))
 
 
 def row_problems(data, row, fields=None):
@@ -954,7 +958,8 @@ def field_values(args):
             ("Delivers", args.delivers), ("Status", args.status),
             ("Priority", args.priority), ("Owner", args.owner),
             (KEY_DELIVERABLE, args.key_deliverable),
-            ("Horizon", args.horizon), ("Category", args.category)]
+            ("Horizon", args.horizon), ("Category", args.category),
+            ("Role", args.role)]
 
 
 def cmd_add(args):
@@ -969,6 +974,7 @@ def cmd_add(args):
     row.setdefault("Nature", "Build")
     row.setdefault("Class", "Product")
     refuse(row_problems(data, row), "Not added")
+    refuse(owner_gate(data, row, None), "Not added")
     created, edit = Log(), Edit.from_args(args, creating=True)
     apply_closure(data, row, edit, created)
     apply_dates(data, row, edit, created)
@@ -1000,6 +1006,11 @@ def cmd_add(args):
     if not (row.get("Description") or "").strip():
         print("\n  No description yet. Its shape for a %s (references/descriptions.md):\n  %s"
               % (row.get("Type", "row"), description_template(row).replace("\n", "\n  ")))
+    # A new row is where its role is decided, as its estimate is: proposed by
+    # the agent, validated by the user (operation 4g).
+    if vocabulary(data, "role") and not effective_role(data, row["ID"])[0]:
+        print("\n  No role, own or inherited. Propose one with the estimate: wbs.py set --id %s --role ... "
+              "(roles: %s)" % (row["ID"], ", ".join(vocabulary(data, "role"))))
     return code
 
 
@@ -1042,6 +1053,7 @@ def cmd_set(args):
             after[key] = value
     refuse(row_problems(data, after, fields={k for k, _ in edits}),
            "Item %s not changed" % args.id)
+    refuse(owner_gate(data, after, row.get("Status")), "Item %s not changed" % args.id)
 
     changed = Log()
     was = row.get("Status")
@@ -1106,7 +1118,7 @@ def cmd_note(args):
 # and delivered hours count once.
 
 SPLIT_MARK = re.compile(r"\bSplit from ID (\d+)\b")
-SPLIT_COPY = ("Class", "Nature", "Delivers", "Priority", "Owner", "Category",
+SPLIT_COPY = ("Class", "Nature", "Delivers", "Priority", "Owner", "Category", "Role",
               SPRINT_PLANNED, SPRINT_ADDED, CARRIED)
 
 
@@ -2217,17 +2229,127 @@ def cmd_scope(args):
 # without one takes its nearest categorised ancestor's, so categorising the
 # deliverables is enough; it is computed wherever it is read, never stored.
 
-def effective_category(data, rid):
-    """(category, the ID it comes from) for a row: its own, else its nearest
-    categorised ancestor's; (None, None) when no row above it has one."""
-    by_id = {r.get("ID"): r for r in data.get(ITEMS, [])}
-    cur, seen = by_id.get(as_id(rid)), set()
-    while cur is not None and cur.get("ID") not in seen:
-        seen.add(cur.get("ID"))
-        if cur.get("Category"):
-            return cur["Category"], cur.get("ID")
-        cur = by_id.get(as_id(cur.get("Parent"))) if cur.get("Parent") not in (None, "") else None
+def inherited(data, rid, field):
+    """(value, the ID it comes from) for a row: its own `field`, else its
+    nearest ancestor's that has one; (None, None) when none above it does."""
+    cur, seen = find(data, rid), set()
+    while cur is not None and id_key(cur.get("ID")) not in seen:
+        seen.add(id_key(cur.get("ID")))
+        if cur.get(field):
+            return cur[field], cur.get("ID")
+        cur = find(data, cur.get("Parent")) if cur.get("Parent") not in (None, "") else None
     return None, None
+
+
+def effective_category(data, rid):
+    """(category, the ID it comes from): its own, else its nearest categorised ancestor's."""
+    return inherited(data, rid, "Category")
+
+
+# Roles: who would traditionally do a row's work - the product
+# manager, the tech lead, the backend engineer - as against Owner, who did it.
+# The register keeps its own list, seeded from a template by project type;
+# without one Role is free text. Like Category, a row without a role takes its
+# nearest ancestor's, so tagging the deliverables and features is usually
+# enough, and the inherited value is computed where it is read, never stored.
+
+ROLE_TEMPLATES = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                              "references", "role-templates.json")
+
+
+def role_templates():
+    with open(ROLE_TEMPLATES, encoding="utf-8") as f:
+        return json.load(f)["templates"]
+
+
+# A role's colour, the same in the dashboard and every report: the palette's
+# fixed order (validated for colour-blind separation in this order) follows the
+# role list's order. Past eight roles the rest share a grey; untagged work is a
+# lighter grey. Colour follows the role, never its rank in a chart.
+ROLE_PALETTE = ["#2a78d6", "#eb6834", "#1baf7a", "#eda100", "#e87ba4", "#008300", "#6250d6", "#e34948"]
+OTHER_ROLE_COLOUR, NO_ROLE_COLOUR = "#8a8984", "#d6d5ce"
+
+
+def role_colours(datas):
+    """{role: colour} over the registers' role lists, in order, first register first."""
+    order = []
+    for data in datas:
+        for role in vocabulary(data, "role"):
+            if role not in order:
+                order.append(role)
+        for r in data.get(ITEMS, []):
+            if r.get("Role") and r["Role"] not in order:
+                order.append(r["Role"])
+    out = {r: (ROLE_PALETTE[i] if i < len(ROLE_PALETTE) else OTHER_ROLE_COLOUR) for i, r in enumerate(order)}
+    out[NO_ROLE] = NO_ROLE_COLOUR
+    return out
+
+
+def effective_role(data, rid):
+    """(role, the ID it comes from): its own, else its nearest ancestor's."""
+    return inherited(data, rid, "Role")
+
+
+def team(data, active_only=True):
+    return [m for m in data.get(TEAM) or []
+            if m.get("Name") and not (active_only and m.get("Status") == "Left")]
+
+
+def effective_owner(data, rid):
+    """(owner, where it comes from) for a row.
+
+    Its own Owner, else its nearest ancestor's, else the team's only active
+    member: a one-person register should not need every row typed with the
+    same name. Derived where it is read and never written, so adding a second
+    person to the team stops the fallback without rows to clean up.
+    """
+    owner, src = inherited(data, rid, "Owner")
+    if owner:
+        return owner, ("own" if same_id(src, rid) else "from ID %s" % src)
+    members = team(data)
+    if len(members) == 1:
+        return members[0]["Name"], "the only team member"
+    return None, None
+
+
+def owner_gate(data, after, was):
+    """Starting work in a team of more than one needs someone to own it.
+
+    The people figures credit work to its owner, and a row started by nobody
+    in particular would be credited to nobody. One person needs nothing: the
+    fallback names them. Refused, with the answer, as an unstated pull-in is.
+    """
+    if after.get("Status") != "Implementing" or was == "Implementing":
+        return []
+    members = team(data)
+    if len(members) < 2 or after.get("Owner"):
+        return []
+    if after.get("Parent") not in (None, "") and inherited(data, after["Parent"], "Owner")[0]:
+        return []
+    return ["Status=Implementing with no owner, and the team has %d people: pass --owner "
+            "(on the team: %s)" % (len(members), ", ".join(m["Name"] for m in members))]
+
+
+def untagged(data):
+    """Open Features and Deliverables with no role of their own or above,
+    Musts first, each with its open leaves that inherit nothing either."""
+    live = [r for r in R.rows(data, ITEMS) if r.get("Status") != "Cancelled"]
+    parents = parent_ids(live)
+    rank = {"Must": 0, "Should": 1, "Could": 2, "Won't": 3}
+    out = []
+    for r in live:
+        if r.get("Type") not in DELIVERABLE_LEVELS or r.get("Status") in CLOSED \
+                or effective_role(data, r.get("ID"))[0]:
+            continue
+        leaves = [x for x in (find(data, i) for i in subtree_ids(data, r.get("ID")))
+                  if x is not None and x.get("Status") not in CLOSED
+                  and x.get("Status") != "Cancelled" and id_key(x.get("ID")) not in parents
+                  and not effective_role(data, x.get("ID"))[0]]
+        out.append({"id": r.get("ID"), "title": r.get("Title", ""), "type": r.get("Type"),
+                    "priority": r.get("Priority") or "", "open_leaves": len(leaves),
+                    "h": round(sum(x.get(ESTIMATE) or 0 for x in leaves), 2)})
+    out.sort(key=lambda x: (rank.get(x["priority"], 4), x["type"] != "Deliverable", -x["h"]))
+    return out
 
 
 def cmd_categories(args):
@@ -2243,6 +2365,94 @@ def cmd_categories(args):
                  "(wbs.py set --id N --category ...), or keep it in the list." % ", ".join(lost))
     vocabs["category"] = list(args.names)
     return finish(args, data, "Categories, in order: %s" % ", ".join(args.names))
+
+
+def cmd_roles(args):
+    data = R.load(args.register)
+    vocabs = data.setdefault("meta", {}).setdefault("settings", {}).setdefault("vocabularies", {})
+    have = vocabs.get("role") or []
+    if args.template:
+        templates = role_templates()
+        if args.template not in templates:
+            sys.exit("No role template %r. Templates: %s" % (args.template, ", ".join(templates)))
+        if args.names:
+            sys.exit("Pass a template or names, not both: seed from the template, then edit the list.")
+        if have:
+            sys.exit("The register already has roles (%s). A template only seeds an empty list; "
+                     "edit it with wbs.py roles <register> <names>." % ", ".join(have))
+        names = list(templates[args.template]["roles"])
+    elif args.names:
+        names = list(args.names)
+    elif args.untagged:
+        rows = untagged(data)
+        if not rows:
+            print("Every open Feature and Deliverable has a role, own or inherited.")
+            return 0
+        print("%d open Feature(s) and Deliverable(s) with no role, Musts first. Tagging one tags its work:" % len(rows))
+        for x in rows:
+            print("  %-5s %-11s %-6s %s  (%d open leaves, %gh)" % (x["id"], x["type"], x["priority"] or "-",
+                                                                   x["title"], x["open_leaves"], x["h"]))
+        return 0
+    else:
+        print("Roles: %s" % (", ".join(have) or "none set (Role is free text)"))
+        if not have:
+            print("  templates: %s" % ", ".join(role_templates()))
+        return 0
+    lost = sorted({id_key(r.get("ID")) for r in data.get(ITEMS, [])
+                   if r.get("Role") and r["Role"] not in names}, key=int)
+    if lost:
+        sys.exit("Rows %s have a role the new list drops. Move them first "
+                 "(wbs.py set --id N --role ...), or keep it in the list." % ", ".join(lost))
+    vocabs["role"] = names
+    return finish(args, data, "Roles, in order: %s" % ", ".join(names))
+
+
+def cmd_team(args):
+    """The register's core team: who Owner names, and each one's default
+    capacity per sprint (hours without AI). The sprint record's figure for a
+    sprint comes first; this is what is used when the record has none."""
+    data = R.load(args.register)
+    members = R.rows(data, TEAM)
+    if args.action == "list" or not args.name:
+        if not members:
+            print("No team yet: wbs.py team add <register> <name> [--capacity H]")
+            return 0
+        for m in members:
+            print("  %-20s %-14s %s" % (m["Name"], "%gh/sprint" % m["Capacity"] if m.get("Capacity") else "no default",
+                                       "left %s" % m.get("Left On", "") if m.get("Status") == "Left" else "active"))
+        return 0
+    found = [m for m in members if m.get("Name") == args.name]
+    if args.action == "add":
+        if found:
+            sys.exit("%s is already on the team." % args.name)
+        row = {"Name": args.name}
+        if args.capacity is not None:
+            row["Capacity"] = args.capacity
+        R.add_row(data, TEAM, row)
+        return finish(args, data, "Team: %s added%s" % (
+            args.name, " (%gh per sprint)" % args.capacity if args.capacity is not None else ""))
+    if not found:
+        sys.exit("%s is not on the team. On it: %s" % (args.name, ", ".join(m["Name"] for m in members) or "nobody"))
+    m, said = found[0], []
+    if args.capacity is not None:
+        if args.capacity:
+            m["Capacity"] = args.capacity
+            said.append("capacity %gh per sprint" % args.capacity)
+        else:
+            m.pop("Capacity", None)
+            said.append("no default capacity")
+    if args.left is not None:
+        if args.left:
+            check_date("Left On", args.left)
+            m["Status"], m["Left On"] = "Left", args.left
+            said.append("left %s" % args.left)
+        else:
+            m.pop("Status", None)
+            m.pop("Left On", None)
+            said.append("active again")
+    if not said:
+        sys.exit("Nothing to change: pass --capacity or --left.")
+    return finish(args, data, "Team: %s - %s" % (args.name, ", ".join(said)))
 
 
 def cmd_journey(args):
@@ -2274,6 +2484,8 @@ def cmd_check(args):
     sprint_window = {s.get("Sprint"): (s.get("Starts"), s.get("Ends"))
                      for s in data.get(SPRINTS) or []}
     errors, warnings = [], []
+    team_names = {m["Name"] for m in team(data, active_only=False)}
+    running, role_list = current_sprint(data), vocabulary(data, "role")
 
     seen = {}
     for row in items:
@@ -2310,6 +2522,22 @@ def cmd_check(args):
 
         if not row.get("Type"):
             warnings.append("item %s: no Type" % rid)
+
+        # Owner names a team member once the register has a team; a spelling
+        # of its own would count the same person's work twice.
+        if row.get("Owner") and team_names and row["Owner"] not in team_names:
+            warnings.append("item %s: Owner %r is not on the team (%s)"
+                            % (rid, row["Owner"], ", ".join(sorted(team_names))))
+
+        # The running sprint's rows are the ones whose figures are being made
+        # now: each needs a role, and in a team an owner (operation 4g).
+        # Past sprints are history, so they stay quiet.
+        if running and committed_now(row, running) and row.get("Status") not in CLOSED:
+            if role_list and not effective_role(data, rid)[0]:
+                warnings.append("item %s: in %s with no role, own or inherited" % (rid, running))
+            if len(team(data)) > 1 and not effective_owner(data, rid)[0]:
+                warnings.append("item %s: in %s with no owner, and the team has %d people"
+                                % (rid, running, len(team(data))))
 
         # Horizon is an intention about how soon. A real sprint, or a closed
         # row, settles the question and the intention has to go.
@@ -2699,10 +2927,15 @@ def cmd_migrate(args):
     if "stage" not in vocabs:
         vocabs["stage"] = list(C.STAGES)
         notes.append("vocabulary 'stage' registered (empty: wbs.py stages sets it)")
+    # The role list is the project's own too, seeded later from a template.
+    if "role" not in vocabs:
+        vocabs["role"] = []
+        notes.append("vocabulary 'role' registered (empty: wbs.py roles sets it)")
     for name, spec in ((SPRINTS, C.SPRINT_FIELDS),
                        (SCHEDULE_LOG, C.SCHEDULE_LOG_FIELDS),
                        (MILESTONES, C.MILESTONE_FIELDS),
-                       (RELEASES, C.RELEASE_FIELDS)):
+                       (RELEASES, C.RELEASE_FIELDS),
+                       (TEAM, C.TEAM_FIELDS)):
         if name not in data:
             data[name] = []
             notes.append("%s collection added" % name)
@@ -2974,6 +3207,192 @@ def sprint_metrics(data, sprint):
         "cycle_time": {"median_days": median_of(spans), "measured": len(spans),
                        "of": len(delivered), "days": spans},
     }
+
+
+# --------------------------------------------------------------------------- #
+# People, roles and leverage. Who did the work, in which roles,
+# against the hours they had. The hours are the ones sprint_metrics counts as
+# delivered - leaves only, at their estimate without AI - each given to its
+# effective owner and role, so the per-person figures add up to the sprint's
+# delivered hours exactly. Leverage is those hours over capacity: how much
+# traditional work one hour of the person's time turned into.
+
+def delivered_leaves(data, sprint):
+    """The leaves sprint_metrics counts as delivered in `sprint`, with owner and role."""
+    live = [r for r in R.rows(data, ITEMS) if r.get("Status") != "Cancelled"
+            or (closeout_for(r, sprint) or {}).get("Outcome") == "drop"]
+    _committed, _pulled, delivered = sprint_populations(live, sprint)
+    parents = parent_ids(live)
+    return [attributed(data, r) for r in delivered if id_key(r.get("ID")) not in parents]
+
+
+def attributed(data, r):
+    owner, osrc = effective_owner(data, r.get("ID"))
+    role, rsrc = effective_role(data, r.get("ID"))
+    return {"scope": data.get("meta", {}).get("scope", "?"), "id": r.get("ID"),
+            "title": r.get("Title", ""), "h": r.get(ESTIMATE) or 0,
+            "owner": owner or UNASSIGNED, "owner_from": osrc,
+            "role": role or NO_ROLE, "role_from": None if rsrc is None else
+            ("own" if same_id(rsrc, r.get("ID")) else "from ID %s" % rsrc)}
+
+
+def team_capacity(datas, names=None):
+    """{name: default hours per sprint} across registers, for `names` (all by default).
+
+    Capacity is the person's, not the project's, so it is counted once
+    however many registers they work in. Two registers giving the same person
+    different defaults cannot both be right, and picking one would be a guess.
+    """
+    seen = {}
+    for data in datas:
+        scope = data.get("meta", {}).get("scope", "?")
+        for m in team(data):
+            if m.get("Capacity") and (names is None or m["Name"] in names):
+                seen.setdefault(m["Name"], {})[scope] = m["Capacity"]
+    out, clash = {}, []
+    for name, by_scope in seen.items():
+        if len(set(by_scope.values())) > 1:
+            clash.append("%s: %s" % (name, ", ".join("%gh in %s" % (v, s) for s, v in sorted(by_scope.items()))))
+        else:
+            out[name] = list(by_scope.values())[0]
+    if clash:
+        raise ValueError("Different default capacities for the same person, and no figure "
+                         "for the sprint to settle it:\n    " + "\n    ".join(clash))
+    return out
+
+
+def people_figures(datas, sprint, capacity=None, total=None, defaults=True):
+    """Per person: delivered hours by role, roles played, capacity and leverage.
+
+    `capacity` is the sprint's own figures, {name: hours}, from its record; a
+    person without one falls back to the team default, then to none - their
+    hours and roles still show, leverage does not. `total` is a solo record's
+    one capacity line: it is the only person's when exactly one did the work.
+    """
+    capacity = dict(capacity or {})
+    leaves = [x for data in datas for x in delivered_leaves(data, sprint)]
+    named = {x["owner"] for x in leaves if x["owner"] != UNASSIGNED}
+    if total and not capacity and len(named) == 1:
+        capacity = {named.pop(): total}
+    unsettled = [n for n in {x["owner"] for x in leaves} if n not in capacity]
+    defaults = team_capacity(datas, set(unsettled)) if unsettled and defaults else {}
+    people = {}
+    for x in leaves:
+        p = people.setdefault(x["owner"], {"name": x["owner"], "h": 0.0, "roles": {}, "items": []})
+        p["h"] += x["h"]
+        p["roles"][x["role"]] = p["roles"].get(x["role"], 0.0) + x["h"]
+        p["items"].append("%s#%s" % (x["scope"], x["id"]))
+    for name in capacity:
+        people.setdefault(name, {"name": name, "h": 0.0, "roles": {}, "items": []})
+    out = []
+    for p in people.values():
+        p["h"] = round(p["h"], 2)
+        p["roles"] = [{"role": k, "h": round(v, 2)}
+                      for k, v in sorted(p["roles"].items(), key=lambda kv: (kv[0] == NO_ROLE, -kv[1], kv[0]))]
+        p["roles_played"] = sum(1 for r in p["roles"] if r["role"] != NO_ROLE and r["h"] > 0)
+        p["no_role_h"] = sum(r["h"] for r in p["roles"] if r["role"] == NO_ROLE)
+        if p["name"] in capacity:
+            p["capacity"], p["capacity_from"] = capacity[p["name"]], "record"
+        elif p["name"] in defaults:
+            p["capacity"], p["capacity_from"] = defaults[p["name"]], "team default"
+        else:
+            p["capacity"], p["capacity_from"] = None, None
+        p["leverage"] = round(p["h"] / p["capacity"], 1) if p["capacity"] else None
+        out.append(p)
+    out.sort(key=lambda p: (p["name"] == UNASSIGNED, -p["h"], p["name"]))
+    return {"sprint": sprint, "scopes": [d.get("meta", {}).get("scope", "?") for d in datas],
+            "delivered_h": round(sum(x["h"] for x in leaves), 2), "people": out}
+
+
+def backlog_by_role(datas):
+    """The open leaves' hours by role: the team the remaining work would
+    traditionally need. Leaves only, as everywhere hours are added up."""
+    roles = {}
+    for data in datas:
+        live = [r for r in R.rows(data, ITEMS) if r.get("Status") != "Cancelled"]
+        parents = parent_ids(live)
+        for r in live:
+            if r.get("Status") in CLOSED or id_key(r.get("ID")) in parents:
+                continue
+            x = attributed(data, r)
+            e = roles.setdefault(x["role"], {"role": x["role"], "h": 0.0, "n": 0, "unestimated": 0})
+            e["h"] += x["h"]
+            e["n"] += 1
+            e["unestimated"] += 0 if x["h"] else 1
+    out = sorted(roles.values(), key=lambda e: (e["role"] == NO_ROLE, -e["h"], e["role"]))
+    for e in out:
+        e["h"] = round(e["h"], 2)
+    return {"scopes": [d.get("meta", {}).get("scope", "?") for d in datas],
+            "open_h": round(sum(e["h"] for e in out), 2), "roles": out}
+
+
+def person_line(p, leverage=True):
+    """`Ana: 251h across 4 roles (Engineer 140h, ...) against 40h, 6.3x` - the
+    one sentence the close-out and the reports carry for each person. Without
+    leverage, the project-level form: hours and roles only."""
+    roles = ", ".join("%s %gh" % (r["role"], r["h"]) for r in p["roles"])
+    cap = ("" if not leverage else
+           " against %gh (%s), %gx" % (p["capacity"], p["capacity_from"], p["leverage"])
+           if p.get("capacity") else ", no capacity known")
+    return "%s: %gh across %d role%s%s%s" % (
+        p["name"], p["h"], p["roles_played"], "" if p["roles_played"] == 1 else "s",
+        " (%s)" % roles if roles else "", cap)
+
+
+def parse_capacity(values):
+    """--capacity "Ana=40" (repeatable, or comma-separated) as ({name: hours}, total).
+    A bare number is a solo record's one line: the total, the only person's."""
+    out, total = {}, None
+    for value in values or []:
+        for part in value.split(","):
+            if not part.strip():
+                continue
+            if re.match(r"^\s*\d+(\.\d+)?\s*$", part):
+                total = float(part)
+                continue
+            name, sep, hrs = part.rpartition("=")
+            try:
+                out[name.strip()] = float(hrs)
+            except ValueError:
+                sep = ""
+            if not sep or not name.strip():
+                sys.exit("--capacity takes NAME=HOURS, e.g. \"Ana=40\", or a solo sprint's "
+                         "hours alone; got %r" % part)
+    return out, total
+
+
+def cmd_people(args):
+    datas = [R.load(p) for p in args.register]
+    if args.backlog:
+        b = backlog_by_role(datas)
+        if args.json:
+            print(json.dumps(b, indent=2, ensure_ascii=False))
+            return 0
+        print("Open work by role, %s: %gh" % (", ".join(b["scopes"]), b["open_h"]))
+        for e in b["roles"]:
+            print("  %-22s %7gh  %3d item(s)%s" % (e["role"], e["h"], e["n"],
+                                                  "  (%d unestimated)" % e["unestimated"] if e["unestimated"] else ""))
+        return 0
+    if not args.sprint:
+        sys.exit("Pass --sprint S, or --backlog.")
+    for data in datas:
+        known = {s.get("Sprint") for s in data.get(SPRINTS) or []}
+        if known and args.sprint not in known:
+            sys.exit("%r is not a sprint in %s's calendar." % (args.sprint, data.get("meta", {}).get("scope", "?")))
+    try:
+        named, total = parse_capacity(args.capacity)
+        f = people_figures(datas, args.sprint, named, total)
+    except ValueError as err:
+        sys.exit(str(err))
+    if args.json:
+        print(json.dumps(f, indent=2, ensure_ascii=False))
+        return 0
+    print("%s, %s: %gh delivered" % (f["sprint"], ", ".join(f["scopes"]), f["delivered_h"]))
+    for p in f["people"]:
+        print("  " + person_line(p))
+        if p["no_role_h"]:
+            print("    %gh of it has no role yet: tag the deliverables and features (wbs.py set --role)" % p["no_role_h"])
+    return 0
 
 
 def median_of(spans):
@@ -3607,6 +4026,8 @@ def main():
         sub.add_argument("--horizon", help="Next / Future, or '' to clear")
         sub.add_argument("--category", help="one of the register's categories (wbs.py categories), "
                                             "or '' to clear; its rows below inherit it")
+        sub.add_argument("--role", help="one of the register's roles (wbs.py roles): who would "
+                                        "traditionally do this work; '' to clear; its rows below inherit it")
         for dest, field in SPRINT_ARGS:
             sub.add_argument("--" + dest.replace("_", "-"), dest=dest,
                              metavar="SPRINT",
@@ -3843,6 +4264,24 @@ def main():
     s.add_argument("--dry-run", action="store_true")
     s.set_defaults(func=cmd_categories)
 
+    s = subs.add_parser("roles", help="the register's roles, in order; with names, set them; "
+                                      "--template seeds an empty list by project type")
+    s.add_argument("register")
+    s.add_argument("names", nargs="*")
+    s.add_argument("--template", help="software, renovation, content, consulting or generic")
+    s.add_argument("--untagged", action="store_true", help="the open Features and Deliverables with no role, Musts first")
+    s.add_argument("--dry-run", action="store_true")
+    s.set_defaults(func=cmd_roles)
+
+    s = subs.add_parser("team", help="the register's core team and each one's default capacity per sprint")
+    s.add_argument("action", choices=["list", "add", "set"])
+    s.add_argument("register")
+    s.add_argument("name", nargs="?")
+    s.add_argument("--capacity", type=float, help="default hours per sprint, without AI; 0 clears it")
+    s.add_argument("--left", metavar="DATE", help="the date they left the team; '' to make them active again")
+    s.add_argument("--dry-run", action="store_true")
+    s.set_defaults(func=cmd_team)
+
     s = subs.add_parser("journey", help="a row's children by the stages or milestones beneath it")
     s.add_argument("register")
     s.add_argument("--id", required=True)
@@ -3876,6 +4315,16 @@ def main():
     s.add_argument("--json", action="store_true",
                    help="emit the same figures as a structure, for a caller to consume")
     s.set_defaults(func=cmd_metrics)
+
+    s = subs.add_parser("people", help="per person: delivered hours by role, roles played, capacity "
+                                       "and leverage for a sprint; or the open work by role")
+    s.add_argument("register", nargs="+", help="one or more; capacity is counted once across them")
+    s.add_argument("--sprint", metavar="ID")
+    s.add_argument("--backlog", action="store_true", help="the open work's hours by role instead")
+    s.add_argument("--capacity", action="append", metavar="NAME=HOURS",
+                   help="the sprint's capacity from its record; repeatable or comma-separated")
+    s.add_argument("--json", action="store_true")
+    s.set_defaults(func=cmd_people)
 
     s = subs.add_parser("pullins", help="rows pulled into the running sprint that its record does not name yet")
     s.add_argument("--sprint", help="default: the sprint running today")

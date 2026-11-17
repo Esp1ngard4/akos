@@ -451,8 +451,22 @@ def proposals(data, sprint, b):
                             % len(done)))
         elif moving and ws in NOT_STARTED:
             starts = [t["updated"] for t in moving if is_date(t["updated"])]
-            out.append(dict(base, kind="start", actual_start=wbs_date(min(starts)) if starts else None,
-                            say="%d of %d task(s) moving on the board: set it Implementing." % (len(moving), len(live))))
+            # In a team, wbs.py refuses to start a row nobody owns: the board
+            # knows who is moving it, so it names them - whoever holds most of
+            # the moving tasks, as one owner per row is whoever does most of it.
+            owner = None
+            if len(W.team(data)) > 1 and not W.effective_owner(data, rid)[0]:
+                counts = {}
+                for t in moving:
+                    if t["owner"]:
+                        counts[t["owner"]] = counts.get(t["owner"], 0) + 1
+                owner = max(sorted(counts), key=lambda n: counts[n]) if counts else None
+            out.append(dict(base, kind="start", actual_start=wbs_date(min(starts)) if starts else None, owner=owner,
+                            say="%d of %d task(s) moving on the board: set it Implementing%s." % (
+                                len(moving), len(live),
+                                ", with --owner %s (most of its moving tasks)" % owner if owner else
+                                ", with --owner: the row has none and the board's tasks name none"
+                                if len(W.team(data)) > 1 and not W.effective_owner(data, rid)[0] else "")))
         elif ws == "Implementing" and live and all(t["status"] == "To do" for t in live):
             out.append(dict(base, kind="back", say="Every task back to To do while the WBS says Implementing: ask why; change nothing unasked."))
         elif ws == "Done" and any(t["status"] in OPEN for t in live):

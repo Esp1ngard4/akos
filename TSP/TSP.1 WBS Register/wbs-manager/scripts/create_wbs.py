@@ -18,7 +18,7 @@ import registry as R                                            # noqa: E402
 
 ITEM_FIELDS = ["ID", "Parent", "Code", "Title", "Description",
                "Acceptance Criteria", "Owner", "Estimated Effort (h)",
-               "Type", "Class", "Nature", "Delivers", "Key Deliverable", "Category",
+               "Type", "Class", "Nature", "Delivers", "Key Deliverable", "Category", "Role",
                "Status", "Priority", "Horizon", "Sprint Planned", "Sprint Carried",
                "Sprint Added", "Sprint Ended", "Sprint Closeouts", "Milestone", "Release", "Release Out", "Key Dependencies", "Action Plan",
                "Planning Considerations", "Validation Approach",
@@ -81,6 +81,11 @@ STAGES = []
 # recorded, not derived.
 RELEASE_FIELDS = ["ID", "Title", "Baseline", "Description", "Status", "Shipped On", "Comments"]
 
+# The core team: the names Owner holds, and each one's default capacity per
+# sprint in hours without AI. The sprint record's figure for a sprint comes
+# first. Everyone else involved belongs in the stakeholder register.
+TEAM_FIELDS = ["Name", "Capacity", "Status", "Left On"]
+
 
 def main():
     p = argparse.ArgumentParser(description=__doc__,
@@ -89,19 +94,33 @@ def main():
     p.add_argument("project", help="project this WBS covers")
     p.add_argument("--execution", metavar="FOLDER",
                    help="the Execution folder, relative to the register's folder, when it is not the standard one")
+    p.add_argument("--roles", metavar="TEMPLATE",
+                   help="seed the role list from a project-type template "
+                        "(software, renovation, content, consulting, generic)")
     p.add_argument("--force", action="store_true")
     args = p.parse_args()
     if os.path.exists(args.output) and not args.force:
         sys.exit("%s already exists. Pass --force to overwrite." % args.output)
+    roles = []
+    if args.roles:
+        import json
+        path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                            "references", "role-templates.json")
+        with open(path, encoding="utf-8") as f:
+            templates = json.load(f)["templates"]
+        if args.roles not in templates:
+            sys.exit("No role template %r. Templates: %s" % (args.roles, ", ".join(templates)))
+        roles = list(templates[args.roles]["roles"])
 
     data = R.new("wbs-register", args.project,
                  {"items": [], "sprints": [], "schedule_log": [], "milestones": [],
-                  "releases": []},
+                  "releases": [], "team": []},
                  settings={"fields": {"items": ITEM_FIELDS,
                                       "sprints": SPRINT_FIELDS,
                                       "schedule_log": SCHEDULE_LOG_FIELDS,
                                       "milestones": MILESTONE_FIELDS,
-                                      "releases": RELEASE_FIELDS},
+                                      "releases": RELEASE_FIELDS,
+                                      "team": TEAM_FIELDS},
                            "vocabularies": {"status": STATUSES,
                                             "priority": PRIORITIES,
                                             "type": TYPES,
@@ -110,7 +129,8 @@ def main():
                                             "delivers": DELIVERS,
                                             "horizon": HORIZONS,
                                             "key deliverable": YESNO,
-                                            "stage": STAGES}})
+                                            "stage": STAGES,
+                                            "role": roles}})
     if args.execution:
         data["meta"]["execution"] = {"folder": args.execution}
     R.save(args.output, data)

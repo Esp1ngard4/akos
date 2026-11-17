@@ -44,7 +44,7 @@ PLAN_TEMPLATE = """# Sprint {label}
 ## Planning — {today}
 
 **Capacity:** _h available_ · _h planned_
-
+{people}
 ### Fist of five
 
 Confidence in the plan, per participant. Solo: one row.
@@ -538,7 +538,28 @@ def dated(label, calendar):
                                    end.day, end.strftime("%b"))
 
 
-def cmd_plan(records_dir, label, calendar):
+CAPACITY_HEADING = "Capacity by person"
+
+
+def capacity(planning):
+    """The sprint's capacity from its Planning block: {"available", "planned",
+    "people"}, where people is {name: hours} from a team's table and empty for
+    a solo record, whose one line is the only person's."""
+    out = {"available": None, "planned": None, "people": {}}
+    if not planning:
+        return out
+    m = re.search(r"\*\*Capacity:\*\*\s*([\d.]+)h available\s*·\s*([\d.]+)h planned", planning)
+    if m:
+        out["available"], out["planned"] = float(m.group(1)), float(m.group(2))
+    _, rows = table(planning, CAPACITY_HEADING)
+    for r in rows:
+        hit = re.match(r"^\s*(\d+(?:\.\d+)?)\s*h?\s*$", r.get("Hours", ""))
+        if r.get("Person") and hit:
+            out["people"][unbold(r["Person"])] = float(hit.group(1))
+    return out
+
+
+def cmd_plan(records_dir, label, calendar, people=None):
     path = path_for(records_dir, label)
     if os.path.exists(path):
         sys.exit("%s already exists. A sprint gets one record; append the retro "
@@ -549,10 +570,16 @@ def cmd_plan(records_dir, label, calendar):
     carried = draft_goals(path_for(records_dir, previous[-1]["sprint"])) if previous else []
     rows = "\n".join("| G%d | draft: %s |  |  |  |" % (i, g.replace("|", "/"))
                      for i, g in enumerate(carried, 1)) or "|  |  |  |  |  |"
+    # A team's capacity is each person's, and the line above is their sum; a
+    # solo sprint keeps the line alone, which is that one person's.
+    names = [n.strip() for n in (people or "").split(",") if n.strip()]
+    table_ = ("\n### %s\n\nEach person's hours this sprint, without AI. They add up to the line above.\n\n"
+              "| Person | Hours |\n|---|---|\n%s\n" % (CAPACITY_HEADING, "\n".join("| %s |  |" % n for n in names))
+              ) if len(names) > 1 else ""
     os.makedirs(records_dir, exist_ok=True)
     with open(path, "w", encoding="utf-8", newline="\n") as fh:
         fh.write(PLAN_TEMPLATE.format(label=dated(label, calendar),
-                                      today=date.today().isoformat(), goals=rows))
+                                      today=date.today().isoformat(), goals=rows, people=table_))
     print("Created %s" % path)
     if carried:
         print("  %d draft goal(s) carried from %s - confirm, reword or drop each."
@@ -704,6 +731,9 @@ def main():
                                  'with dates, e.g. "S26.Q3.6 (13-Sep / 26-Sep)"')
     s.add_argument("--calendar", metavar="FILE",
                    help="JSON with a `sprints` list; dates the heading from it")
+    s.add_argument("--people", metavar="NAMES",
+                   help="the core team, comma-separated; with more than one, the record "
+                        "gets a Capacity by person table")
     for name, helptext in (("review", "append what the sprint delivered"),
                            ("retro", "append how the sprint was worked")):
         s = sub.add_parser(name, help=helptext)
@@ -726,7 +756,7 @@ def main():
     args = p.parse_args()
 
     if args.command == "plan":
-        return cmd_plan(args.records_dir, args.label, load_calendar(args.calendar))
+        return cmd_plan(args.records_dir, args.label, load_calendar(args.calendar), args.people)
     if args.command == "review":
         return cmd_review(args.records_dir, args.label)
     if args.command == "retro":

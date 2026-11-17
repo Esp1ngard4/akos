@@ -210,6 +210,38 @@ def build_milestones(register):
     return out, journeys
 
 
+def build_people(register, sprints):
+    """Who did the work, in which roles: each sprint's figures from
+    wbs.py's people_figures, the open work by role, and each row's owner where
+    it is not its own (inherited, or the only team member). Never recomputed in
+    the page. No leverage: it belongs to a person in a sprint, across all the
+    sprint's projects, so it lives in the sprint-level reports; a project's
+    share of anyone's capacity would be an assumption, not a measure."""
+    import wbs as W
+    vocab = list((((register.get('meta') or {}).get('settings') or {})
+                  .get('vocabularies') or {}).get('role') or [])
+    members = W.team(register)
+    per = {}
+    for s in sprints or []:
+        try:
+            f = W.people_figures([register], s['Sprint'])
+        except ValueError:
+            continue
+        if f['delivered_h']:
+            per[s['Sprint']] = {'h': f['delivered_h'], 'people': [
+                {'n': p['name'], 'h': p['h'], 'rp': p['roles_played'],
+                 'r': [[r['role'], r['h']] for r in p['roles']]} for p in f['people']]}
+    owners = {}
+    for r in W.R.rows(register, 'items'):
+        o, src = W.effective_owner(register, r.get('ID'))
+        if o and src != 'own':
+            owners[str(r.get('ID'))] = [o, src]
+    return {'roles': vocab, 'team': [m['Name'] for m in members], 'sprints': per,
+            'colours': W.role_colours([register]),
+            'backlog': [[e['role'], e['h'], e['n']] for e in W.backlog_by_role([register])['roles']],
+            'owners': owners}
+
+
 def build_releases(register):
     """Each release as the page draws it, and each row's scope for every
     release whose view it is in. State, counts, labels and sources come
@@ -752,6 +784,23 @@ tr:hover td{background:#f0f4ff}
 .sp-lbl.now{color:#4472C4;font-weight:600}
 .sp-key{display:flex;flex-wrap:wrap;gap:6px 14px;font-size:11px;color:#6b7280;margin-top:8px}
 .sp-key i{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:4px;vertical-align:-1px}
+/* Roles and people */
+.role-b{display:inline-flex;align-items:center;gap:4px;font-size:10px;font-weight:600;padding:0 6px;border-radius:8px;margin-left:6px;border:1px solid var(--rc);color:#374151;background:#fff;white-space:nowrap;vertical-align:1px}
+.role-b::before{content:'';width:7px;height:7px;border-radius:50%;background:var(--rc)}
+.role-b.inh{border-style:dashed;color:#6b7280}
+.pp{border:1px solid #e5e7eb;border-radius:8px;padding:12px 14px;margin:10px 0}
+.pp-row{display:grid;grid-template-columns:minmax(80px,140px) 1fr auto;gap:10px;align-items:center;margin:6px 0}
+.pp-name{font-size:13px;font-weight:600}
+.pp-bar{display:flex;gap:2px;height:14px;min-width:100px}
+.pp-bar i{display:block;min-width:3px}
+.pp-bar i:first-child{border-radius:4px 0 0 4px}.pp-bar i:last-child{border-radius:0 4px 4px 0}.pp-bar i:only-child{border-radius:4px}
+.pp-fig{font-size:12px;color:#374151;white-space:nowrap}
+.rt-cols{height:170px}
+.rt-stack{width:26px;display:flex;flex-direction:column-reverse;gap:2px;min-height:2px}
+.rt-stack i{display:block;min-height:2px}
+.rt-stack i:last-child{border-radius:4px 4px 0 0}
+.rt-rp{font-size:10px;color:#6b7280;white-space:nowrap;min-height:13px}
+@media (max-width:640px){.pp-row{grid-template-columns:1fr}}
 .sp-group{font-size:12px;font-weight:600;color:#374151;margin:12px 0 6px}
 .sp-group span{color:#6b7280;font-weight:400}
 .chart-row{display:flex;gap:16px;flex-wrap:wrap;margin-bottom:20px}
@@ -940,6 +989,7 @@ const MILESTONES=__MILESTONES__;
 const JOURNEYS=__JOURNEYS__;
 const RELEASES=__RELEASES__;      // each release, with its state and counts from wbs.py
 const SCOPE=__SCOPE__;            // row ID -> release ID -> {s state, l label, src source, pool counted}
+const PEOPLE=__PEOPLE__;          // roles, team, per-sprint people figures and owners, from wbs.py
 
 let activeTab='tree';
 let showCancelled=false;   // R28: kept deliberately, noise by default
@@ -984,6 +1034,75 @@ function catSelect(){
   const opt=(v,l)=>`<option value="${esc(v)}"${catFilter===v?' selected':''}>${esc(l)}</option>`;
   return `<span class="sep"></span><select title="Show one category, with the rows above it for context" onchange="setCat(this.value)">${opt('','All categories')}${list.map(c=>opt(c,c)).join('')}${opt(OTHER,'Other (none)')}</select>`;
 }
+/* Roles: who would traditionally do a row's work; Owner is who did
+   it. A row without a role takes its nearest ancestor's, as Category does.
+   Colours follow the register's role list in the palette's fixed order, so a
+   role keeps its colour in every view and in the reports; past eight roles
+   the rest share one grey, and untagged work is a lighter grey. */
+const NO_ROLE='No role';
+const ROLES=(()=>{const l=[...(PEOPLE.roles||[])];DATA.forEach(d=>{if(d.rl&&!l.includes(d.rl))l.push(d.rl);});return l;})();
+function roleColor(r){return (PEOPLE.colours||{})[r]||'#8a8984';}   // wbs.role_colours, as the reports use
+function effRole(d){
+  let c=d;const seen=new Set();
+  while(c&&!seen.has(String(c.id))){seen.add(String(c.id));if(c.rl)return {v:c.rl,from:c===d?null:c};c=byId.get(String(c.pa));}
+  return {v:'',from:null};
+}
+let roleFilter='',roleKeep=null;
+function setRole(v){
+  roleFilter=v;roleKeep=null;
+  if(v){roleKeep=new Set();DATA.forEach(d=>{if((effRole(d).v||NO_ROLE)!==v)return;let c=d;
+    while(c&&!roleKeep.has(String(c.id))){roleKeep.add(String(c.id));c=byId.get(String(c.pa));}});}
+  render();
+}
+function roleSelect(){
+  if(!ROLES.length)return '';
+  const opt=(v,l)=>`<option value="${esc(v)}"${roleFilter===v?' selected':''}>${esc(l)}</option>`;
+  return `<span class="sep"></span><select title="Show one role's work, with the rows above it for context" onchange="setRole(this.value)">${opt('','All roles')}${ROLES.map(r=>opt(r,r)).join('')}${opt(NO_ROLE,'No role')}</select>`;
+}
+function roleBadge(d){
+  const e=effRole(d);if(!e.v)return '';
+  return `<span class="role-b${e.from?' inh':''}" style="--rc:${roleColor(e.v)}" title="Role: ${esc(e.v)}${e.from?' (from '+esc(e.from.t||e.from.id)+')':''}">${esc(e.v)}</span>`;
+}
+function ownerOf(d){if(d.o)return {v:d.o,src:''};const o=(PEOPLE.owners||{})[String(d.id)];return o?{v:o[0],src:o[1]}:{v:'',src:''};}
+function ownerCell(d){const o=ownerOf(d);return o.v?(o.src?`<span class="muted" title="Owner ${esc(o.src)}">${esc(o.v)}</span>`:esc(o.v)):'-';}
+function roleKey(roles){return `<div class="sp-key">${roles.map(r=>`<span><i style="background:${roleColor(r)}"></i>${esc(r)}</span>`).join('')}</div>`;}
+// One person's hours as one bar, a segment per role as wide as its share.
+function shareBar(roles,total){
+  return `<div class="pp-bar">${roles.filter(r=>r[1]>0).map(([r,h])=>`<i style="flex:${h};background:${roleColor(r)}" title="${esc(r)}: ${h}h (${total?Math.round(h/total*100):0}%)"></i>`).join('')}</div>`;
+}
+function peoplePanel(sp){
+  const f=(PEOPLE.sprints||{})[sp];if(!f)return '';
+  const used=ROLES.concat([NO_ROLE]).filter(r=>f.people.some(p=>p.r.some(x=>x[0]===r&&x[1]>0)));
+  return `<div class="pp"><div class="chart-title">Hours delivered, by person and role</div>${f.people.map(p=>`<div class="pp-row"><div class="pp-name">${esc(p.n)}</div>${shareBar(p.r,p.h)}
+    <div class="pp-fig">${p.h}h &middot; ${p.rp} role${p.rp===1?'':'s'}</div></div>`).join('')}
+    ${roleKey(used)}</div>`;
+}
+/* Analytics: the role mix sprint by sprint, as stacked columns in the trend's
+   style, with the roles played over each. A person picker when the team has
+   more than one member. */
+let rolePerson='';
+function roleTrend(){
+  const list=SPRINTS.filter(s=>(PEOPLE.sprints||{})[s.Sprint]);
+  if(!list.length)return '';
+  const cols=list.map(s=>{
+    const f=PEOPLE.sprints[s.Sprint],ps=rolePerson?f.people.filter(p=>p.n===rolePerson):f.people;
+    const m={},played=new Set();
+    ps.forEach(p=>p.r.forEach(([r,h])=>{m[r]=(m[r]||0)+h;if(r!==NO_ROLE&&h>0)played.add(r);}));
+    const h=Math.round(Object.values(m).reduce((a,b)=>a+b,0)*100)/100;
+    return {s:s.Sprint,m,h,rp:played.size};
+  });
+  const mx=Math.max(1,...cols.map(c=>c.h));
+  const used=ROLES.concat([NO_ROLE]).filter(r=>cols.some(c=>c.m[r]));
+  const pick=(PEOPLE.team||[]).length>1?`<select onchange="rolePerson=this.value;render()" title="One person's roles, or everyone's">${['',...PEOPLE.team].map(n=>`<option value="${esc(n)}"${n===rolePerson?' selected':''}>${n?esc(n):'Everyone'}</option>`).join('')}</select>`:'';
+  return `<div class="sp-trend"><div class="chart-title">Delivered by role, hours ${pick}</div><div class="sp-cols rt-cols">${cols.map(c=>`<div class="sp-col" title="${c.s}: ${c.h}h delivered, ${c.rp} role(s) - ${used.filter(r=>c.m[r]).map(r=>r+' '+Math.round(c.m[r]*100)/100+'h').join(', ')}">
+      <div class="rt-rp">${c.h?c.rp+' role'+(c.rp===1?'':'s'):''}</div><div class="sp-bars"><div class="rt-stack" style="height:${Math.round(c.h/mx*100)}%">${used.filter(r=>c.m[r]).map(r=>`<i style="flex:${c.m[r]};background:${roleColor(r)}"></i>`).join('')}</div></div>
+      <div class="sp-lbl${c.s===RUNNING?' now':''}">${c.s}</div></div>`).join('')}</div>
+    ${roleKey(used)}</div>`;
+}
+function backlogByRole(){
+  const b=PEOPLE.backlog||[];if(!b.length)return '';
+  return `<div class="chart-box"><div class="chart-title">Open work by role, hours (the team it would traditionally need)</div>${bars(b.map(([r,h,n])=>({l:`${esc(r)} <span class="muted">(${n})</span>`,v:h,c:roleColor(r)})),Math.max(...b.map(x=>x[1]),1))}</div>`;
+}
 /* A release's scope: each row's state comes from wbs.py, never
    recomputed here. Picking a release shows its In rows, with the rows above
    them for context; the count line's figures switch to moved, deferred,
@@ -1023,7 +1142,7 @@ function relLine(){
     <span class="muted">counted over Features, and Deliverables with no Feature beneath them; click one to show it</span></div>`;
 }
 function visible(d){return (showCancelled||d.s!=='Cancelled')&&(!catKeep||catKeep.has(String(d.id)))
-  &&(!relKeep||relKeep.has(String(d.id)));}
+  &&(!relKeep||relKeep.has(String(d.id)))&&(!roleKeep||roleKeep.has(String(d.id)));}
 function childrenOf(id){return (kids.get(id===null?null:String(id))||[]).filter(visible);}
 function roots(){return childrenOf(null);}
 function hasKids(d){return childrenOf(d.id).length>0;}
@@ -1078,7 +1197,7 @@ function treeControls(extra){
   return `<div class="filters">
     <span class="btn" onclick="expandAll()">Expand all</span>
     <span class="btn" onclick="collapseAll()">Collapse all</span>
-    ${lv.join('')}${catSelect()}${relSelect()}${extra||''}</div>${relLine()}`;
+    ${lv.join('')}${catSelect()}${roleSelect()}${relSelect()}${extra||''}</div>${relLine()}`;
 }
 
 /* ---------- item detail ---------- */
@@ -1225,7 +1344,7 @@ function openDetail(id,viaHash){
           ${chip('Status',d.s)}${chip('Type',d.ty)}${chip('Class',d.cl)}${chip('Nature',d.na)}
           ${chip('Delivers',d.dl)}${chip('Priority',d.p)}${chip('Effort',d.e?d.e+'h':'')}
           ${chip('Horizon',d.hz)}${chip('Key deliverable',d.kd==='Y'?'Yes':'')}
-          ${chip('Owner',d.o)}${(()=>{const e=effCat(d);return chip('Category',e.v&&e.from?e.v+' (from '+(e.from.t||e.from.id)+')':e.v);})()}${chip('Phase',d.ph)}
+          ${(()=>{const o=ownerOf(d);return chip('Owner',o.v&&o.src?o.v+' ('+o.src+')':o.v);})()}${(()=>{const e=effRole(d);return chip('Role',e.v&&e.from?e.v+' (from '+(e.from.t||e.from.id)+')':e.v);})()}${(()=>{const e=effCat(d);return chip('Category',e.v&&e.from?e.v+' (from '+(e.from.t||e.from.id)+')':e.v);})()}${chip('Phase',d.ph)}
           ${chip('Planned',d.sp)}${chip('Carried',(d.sc||[]).join(', '))}${chip('Added',d.sa)}${chip('Ended',d.se)}
         </div>
         ${(d.jr||[]).length?`<div class="journey" title="The sprints this card went through, and how each ended for it"><b>Journey</b>${d.jr.map(esc).join(' &middot; ')}</div>`:''}
@@ -1320,9 +1439,9 @@ function renderTree(){
     const sub=collapsed.has(String(d.id))?descendants(d.id):[];
     const rolled=sub.length?` <span style="color:#6b7280">(${sub.length} hidden)</span>`:'';
     h+=`<tr${depth===0?' class="tree-l1"':''}><td><button class="idbtn" onclick="openDetail(${d.id})" title="Open the full record">${d.id}</button></td><td>${d.c||'-'}</td>
-      <td class="tcell" style="padding-left:${8+depth*20}px;${strong}">${guides}<div class="ti">${twisty(d)}<span class="tt">${d.t||'<em class="warn">(no title)</em>'}${kd}${relFilter?relBadge(d):''}${rolled}</span></div></td>
+      <td class="tcell" style="padding-left:${8+depth*20}px;${strong}">${guides}<div class="ti">${twisty(d)}<span class="tt">${d.t||'<em class="warn">(no title)</em>'}${kd}${d.rl?roleBadge(d):''}${relFilter?relBadge(d):''}${rolled}</span></div></td>
       <td>${d.ty||'<span class="warn">—</span>'}</td><td>${d.cl==='Product'?'-':(d.cl||'-')}</td><td>${d.dl||'-'}</td><td>${d.na||'-'}</td>
-      <td>${badge(d.s)}</td><td>${effortCell(d)}</td><td style="min-width:96px">${hasKids(d)?progressCell(d):''}</td><td>${d.o||'-'}</td></tr>`;
+      <td>${badge(d.s)}</td><td>${effortCell(d)}</td><td style="min-width:96px">${hasKids(d)?progressCell(d):''}</td><td>${ownerCell(d)}</td></tr>`;
   });
   h+=`</table>`;
   let reachable=0;walk(()=>reachable++);
@@ -1452,19 +1571,20 @@ function renderBoard(){
     h+=`<div class="sprint-section"><div class="sprint-header sp-toggle" onclick="toggleSprint('${s.Sprint}')">
       <span class="twisty">${open?'&#9662;':'&#9656;'}</span><div class="sprint-name">${s.Sprint}</div>
       <div class="sprint-meta">${kbWhen(s)}${s.Sprint===RUNNING?' &middot; current':''}</div></div>${kbFigures(b.m)}`;
+    if(open)h+=peoplePanel(s.Sprint);
     if(open){
       const cards=Object.entries(b.cards).map(([id,x])=>({d:byId.get(id),role:x.r,h:x.h,pa:x.pa,oc:x.oc,ok:x.ok,st:x.st})).filter(c=>c.d&&(visible(c.d)||c.st==='out'));
       SP_ROLES.forEach(role=>{
         const cs=cards.filter(c=>c.role===role).sort((a,b)=>byCode(a.d,b.d));
         if(!cs.length)return;
         h+=`<div class="sp-group">${role} <span>${cs.length}</span></div>
-          <table><tr><th>ID</th><th>Item</th><th>Status</th><th>Effort</th><th>Type</th><th>Owner</th></tr>`;
+          <table><tr><th>ID</th><th>Item</th><th>Status</th><th>Effort</th><th>Type</th><th>Owner &middot; role</th></tr>`;
         cs.forEach(c=>{
           const d=c.d,a=ancestors(d.id),p=a[a.length-1];
           const parent=p?`<div class="kb-path" title="${esc(a.map(x=>x.t||x.id).join(' > '))}"><span>&rsaquo;</span><button class="idbtn" onclick="openDetail(${p.id})">${esc(p.t)||esc(p.id)}</button></div>`:'';
           h+=`<tr><td><button class="idbtn" onclick="openDetail(${d.id})" title="Open the full record">${d.id}</button></td>
             <td><div>${esc(d.t)||'<em class="warn">(no title)</em>'}</div>${parent}</td><td>${badge(d.s)}${c.oc?` <span class="kb-out o-${esc(c.ok||'')}" title="What became of it in this sprint">${esc(c.oc)}</span>`:''}</td>
-            <td>${c.pa?(c.h?c.h+'h in sprint':'-'):(d.e?d.e+'h':'-')}</td><td>${d.ty||'-'}</td><td>${d.o||'-'}</td></tr>`;
+            <td>${c.pa?(c.h?c.h+'h in sprint':'-'):(d.e?d.e+'h':'-')}</td><td>${d.ty||'-'}</td><td>${ownerCell(d)}${roleBadge(d)}</td></tr>`;
         });
         h+=`</table>`;
       });
@@ -1533,7 +1653,7 @@ function kbCard(c,laned){
       if(!p||(laned&&String(p.id)===String(c.lane)))return '';
       const chain=a.map(x=>x.t||x.id).join(' > ');
       return `<div class="kb-path" title="${esc(chain)}"><span>&rsaquo;</span><button class="idbtn" onclick="openDetail(${p.id})">${esc(p.t)||esc(p.id)}</button></div>`;})()}
-    <div class="kb-meta">${[d.ty,c.pa?(c.h?c.h+'h in sprint':'no work in sprint'):(d.e?d.e+'h':'no estimate'),d.p].filter(Boolean).map(esc).join(' &middot; ')}</div>${out}${flag}</div>`;
+    <div class="kb-meta">${[d.ty,c.pa?(c.h?c.h+'h in sprint':'no work in sprint'):(d.e?d.e+'h':'no estimate'),d.p].filter(Boolean).map(esc).join(' &middot; ')}${roleBadge(d)}</div>${out}${flag}</div>`;
 }
 function kbCells(cards,laned){
   return `<div class="kb-cols${kbCols.length>3?' four':''}">${kbCols.map(([k,l])=>{
@@ -1630,7 +1750,8 @@ function renderAnalytics(){
   const mk=o=>Object.keys(o).map((k,i)=>({l:k,v:o[k],c:C[i%C.length]}));
   const sd=mk(S.statuses),pd=mk(S.priorities),td=mk(S.types);
   const list=SPRINTS.filter(s=>BOARDS[s.Sprint]);
-  return `${list.length?sprintTrend(list):''}<div class="chart-row"><div class="chart-box"><div class="chart-title">Status Distribution</div>${bars(sd,Math.max(...sd.map(d=>d.v),1))}</div>
+  const bl=backlogByRole();
+  return `${list.length?sprintTrend(list):''}${roleTrend()}${bl?`<div class="chart-row">${bl}</div>`:''}<div class="chart-row"><div class="chart-box"><div class="chart-title">Status Distribution</div>${bars(sd,Math.max(...sd.map(d=>d.v),1))}</div>
   <div class="chart-box"><div class="chart-title">Priority Breakdown</div>${bars(pd,Math.max(...pd.map(d=>d.v),1))}</div></div>
   <div class="chart-row"><div class="chart-box"><div class="chart-title">Type Distribution</div>${td.length?bars(td,Math.max(...td.map(d=>d.v),1)):'<p class="muted">No types assigned</p>'}</div></div>`;
 }
@@ -1935,7 +2056,7 @@ SHELL = '''<!DOCTYPE html>
 
 def generate_html(project_name, items, stats, schedule=None, sprints=None,
                   boards=None, closure_rule_from=None, milestones=None, journeys=None,
-                  releases=None, scope=None):
+                  releases=None, scope=None, people=None):
     """Assemble the dashboard.
 
     The JS and CSS are plain strings, not f-strings, so braces stay as the
@@ -1969,6 +2090,7 @@ def generate_html(project_name, items, stats, schedule=None, sprints=None,
             'kd': str(it.get('Key Deliverable', '') or ''),
             'hz': str(it.get('Horizon', '') or ''),
             'cat': str(it.get('Category', '') or ''),
+            'rl': str(it.get('Role', '') or ''),
             'o': str(it.get('Owner', '') or ''),
             # Everything below is for the detail view only - never rendered in a
             # table. The tables stayed readable by shipping a subset, which also
@@ -2013,6 +2135,8 @@ def generate_html(project_name, items, stats, schedule=None, sprints=None,
             .replace('__JOURNEYS__', json.dumps(journeys or {}))
             .replace('__RELEASES__', json.dumps(releases or []))
             .replace('__SCOPE__', json.dumps(scope or {}))
+            .replace('__PEOPLE__', json.dumps(people or {'roles': [], 'team': [], 'sprints': {},
+                                                         'backlog': [], 'owners': {}}))
             .replace('__ITEMS__', json.dumps(compact))
             .replace('__STATS__', json.dumps({
                 'total': stats['total'], 'done': stats['done'],
@@ -2062,8 +2186,9 @@ def main():
     rule_from = ((register.get('meta') or {}).get('settings') or {}).get('closure_notes_from')
     milestones, journeys = build_milestones(register)
     releases, scope = build_releases(register)
+    people = build_people(register, sprints)
     html = generate_html(project_name, items, stats, schedule, sprints, boards, rule_from,
-                         milestones, journeys, releases, scope)
+                         milestones, journeys, releases, scope, people)
 
     html = html.replace('__HASH__', register['meta'].get('values_hash',''))
     # A project whose Execution folders differ from the standard says so in the
