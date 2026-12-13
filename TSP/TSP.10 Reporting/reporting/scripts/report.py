@@ -7,6 +7,7 @@
     python report.py confirm "<record.json>" --signal time --rating amber [--reason "..."]
     python report.py confirm "<record.json>" --signal all            # accept every proposal
     python report.py render  "<record.json>"                          # rebuild the view
+    python report.py release-plan [--project "<folder>"] [--scenario NAME]   # what goes out, by month
 
 The record is the report: proposed ratings with the evidence behind each, then
 the PM's confirmations and any override with its reason. The HTML is generated
@@ -151,7 +152,8 @@ SPRINT_RECORD = os.path.join(sibling("sprint-facilitator"), "scripts", "sprint_r
 # One folder per report type under a Reports folder, so reports stay findable
 # as types are added. The type stays in the file name as well: a report sent
 # on its own has lost its folder.
-TYPE_DIRS = {"status-report": "Status", "sprint-update": "Sprint Update", "charter": "Charter"}
+TYPE_DIRS = {"status-report": "Status", "sprint-update": "Sprint Update", "charter": "Charter",
+             "release-plan": "Release Plan"}
 
 
 # The project's reports folder: `Reports`, or `<NN>. Reports` where the project
@@ -337,6 +339,9 @@ def log_notes(e, keep=6):
             note = "; ".join(moves)
         if note:
             out.append({"on": x.get("on"), "t": note})
+    # The log is appended, so within a day the last written is the newest: turn
+    # it newest first before the (stable) sort by date.
+    out.reverse()
     out.sort(key=lambda u: u["on"] or "", reverse=True)
     return out[:keep]
 
@@ -1640,6 +1645,20 @@ def cmd_export(args):
     return 0
 
 
+def _release_plan():
+    """release_plan.py, bound to this module (run as a script or imported),
+    so it reads through the same helpers and never imports a second copy."""
+    if HERE not in sys.path:
+        sys.path.insert(0, HERE)
+    import release_plan
+    release_plan.RP = sys.modules[__name__]
+    return release_plan
+
+
+def cmd_release_plan(args):
+    return _release_plan().cmd(args)
+
+
 def cmd_render(args):
     rec = json.load(io.open(args.record, encoding="utf-8"))
     write_record(args.record, rec)
@@ -1651,7 +1670,8 @@ def write_record(path, rec):
     with io.open(path, "w", encoding="utf-8", newline="\n") as fh:
         json.dump(rec, fh, indent=2, ensure_ascii=False)
         fh.write("\n")
-    page = {"status-report": render_status, "charter": render_charter}.get(rec["kind"], render_update)(rec)
+    page = {"status-report": render_status, "charter": render_charter,
+            "release-plan": lambda r: _release_plan().render(r)}.get(rec["kind"], render_update)(rec)
     with io.open(path[:-5] + ".html", "w", encoding="utf-8", newline="\n") as fh:
         fh.write(page)
 
@@ -2015,9 +2035,11 @@ def text_parts(text):
     if len(leads) >= 2:
         entries = [{"on": m.group(1), "t": text[m.end(): leads[i + 1].start() if i + 1 < len(leads) else len(text)].strip()}
                    for i, m in enumerate(leads)]
-        keys = [entry_key(x["on"]) for x in entries]
-        entries = ([x for _, x in sorted(zip(keys, entries), key=lambda p: p[0], reverse=True)]
-                   if all(keys) else list(reversed(entries)))     # appended in order: the last is newest
+        # Appended in order, so the last is newest, within a day too: reversed
+        # first, the (stable) sort by date keeps a day's entries newest first.
+        pairs = list(zip([entry_key(x["on"]) for x in entries], entries))[::-1]
+        entries = ([x for _, x in sorted(pairs, key=lambda p: p[0], reverse=True)]
+                   if all(k for k, _ in pairs) else [x for _, x in pairs])
         head = text[:leads[0].start()].strip()
         return ([{"p": head}] if head else []) + [{"entries": entries}]
     # Runs of list lines are a list wherever they start; the lines around them
@@ -3300,6 +3322,15 @@ def main():
     s.add_argument("project", help="the folder holding the project's brief and registers")
     s.add_argument("--as-of", metavar="YYYY-MM-DD")
     s.set_defaults(func=cmd_charter)
+    s = sub.add_parser("release-plan", help="what a project is about to release: content, communications, releases, by month")
+    s.add_argument("--project", action="append", help="a project folder; repeat for several (default: the current folder)")
+    s.add_argument("--scenario", metavar="NAME|FILE", help="draw a scenario's pencilled dates: Release Plan/Scenarios/<NAME>.json, or a file")
+    s.add_argument("--from", dest="start", metavar="YYYY-MM", help="the first month (default: last month)")
+    s.add_argument("--months", type=int, default=7, help="how many months (default 7: last month to five ahead)")
+    s.add_argument("--as-of", metavar="YYYY-MM-DD")
+    s.add_argument("--content", help="the content system folder (default: content-system/ in the project or above it)")
+    s.add_argument("--out-dir", help="the Reports folder; the plan goes in its Release Plan subfolder (default: the first project's)")
+    s.set_defaults(func=cmd_release_plan)
     s = sub.add_parser("render", help="rebuild the view from its record")
     s.add_argument("record")
     s.set_defaults(func=cmd_render)

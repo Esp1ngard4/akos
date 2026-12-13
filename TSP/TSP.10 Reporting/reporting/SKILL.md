@@ -1,6 +1,6 @@
 ---
 name: reporting
-description: Generates reports from the registers - the sprint update (the last sprint's outcome beside the new sprint's commitments, across projects, after sprint planning) and a project status report with the Essential 4 (On Time, On Scope, On Quality, Resources) proposed from the WBS, RAID and sprint record - each as a JSON record plus an HTML view, opening with an executive summary drafted in plain language for the user to confirm. Also generates a one-page project charter from the brief and the registers, and shares a report outside the work as a filtered copy (`export`), at the share level the project's Stakeholder Register gives. Use whenever the user asks for a status report, a project update, a sprint report, an executive summary, a project charter or one-pager, "how is the project doing", the Essential 4 or a RAG status, wants to share a report with a sponsor or client, or wants to confirm or override a report's ratings or summary. Also used by the sprint ceremonies: status reports at the close-out, the sprint update after planning (sprint-facilitator). Not for the WBS or RAID dashboards themselves (wbs-manager, raid-manager).
+description: Generates reports from the registers - the sprint update (the last sprint's outcome beside the new sprint's commitments, across projects, after sprint planning) and a project status report with the Essential 4 (On Time, On Scope, On Quality, Resources) proposed from the WBS, RAID and sprint record - each as a JSON record plus an HTML view, opening with an executive summary drafted in plain language for the user to confirm. Also generates a one-page project charter from the brief and the registers, and shares a report outside the work as a filtered copy (`export`), at the share level the project's Stakeholder Register gives. Also generates the release plan (`report.py release-plan`): what a project is about to release, its content pieces, communications and releases on one month axis, with scenarios of pencilled dates for deciding. Use whenever the user asks for a status report, a project update, a sprint report, an executive summary, a project charter or one-pager, "how is the project doing", the Essential 4 or a RAG status, wants to share a report with a sponsor or client, asks what is going out or wants a release or content calendar ("what if this piece went out in March"), or wants to confirm or override a report's ratings or summary. Also used by the sprint ceremonies: status reports at the close-out, the sprint update after planning (sprint-facilitator). Not for the WBS or RAID dashboards themselves (wbs-manager, raid-manager).
 ---
 
 # Reporting (TSP.10)
@@ -14,7 +14,7 @@ Reports are generated from the registers, never written from memory. Each report
 
 ## Requirements
 
-Python 3, standard library only. Uses sibling skills, found beside this one in the skills folder: `wbs-manager` (its register and date modules, `wbs.py metrics --json` and `sprint_board()`) and `sprint-facilitator` (`sprint_record.py goals --json` and its table reader). `raid-manager` is optional: without a RAID register the reports run, with no risks, Changes or help to show. `stakeholder-manager` is optional too: without it, or with no register in a project, every project runs on the solo default (the owner, a status report each sprint).
+Python 3, standard library only. Uses sibling skills, found beside this one in the skills folder: `wbs-manager` (its register and date modules, `wbs.py metrics --json` and `sprint_board()`) and `sprint-facilitator` (`sprint_record.py goals --json` and its table reader). `raid-manager` is optional: without a RAID register the reports run, with no risks, Changes or help to show. `stakeholder-manager` is optional too: without it, or with no register in a project, every project runs on the solo default (the owner, a status report each sprint). The release plan also reads the content system's `content-system/` folder, where there is one; without it, it draws communications and releases only.
 
 ## The reports
 
@@ -23,10 +23,42 @@ Python 3, standard library only. Uses sibling skills, found beside this one in t
 | **Sprint update**, after planning: the last sprint (goals met, delivered and **leverage** on one row, the goals with their verdicts, what was delivered, and, folded last, **who did the work by role**) beside this sprint (goals, capacity, confidence; the committed items largest first, folded under *Committed · N items, Hh*, the owner's copy linking the board); each project's overall status when several; a **Roadmap** of key deliverables and milestones by month, each project in a lane of its own when the sprint spans several; goal history and focus; top risks; hours by area; and, on its own **Sprint board** tab, every project's cards by project and deliverable, To do / Doing / Done, as of the run (rerun mid-sprint to refresh it); a parent card reads its children's hours in the sprint, never its own estimate, and totals add leaves only. The overview is the page that opens and prints; the board is the deep dive | `report.py sprint --sprint <the sprint being started> --records "<sprint records>" --project "<project folder>" [--project ...]` | `Reports/Sprint Update/<sprint ID> Sprint Update.*`, beside the records folder (`--out-dir` to choose) |
 | **Project status**, at the close-out or on demand: the **Outcome** (what the project is for, its measures scored against their pace, and *On Outcome*), the Essential 4 with evidence and trend, decisions and help required, a **Roadmap**: key deliverables and milestones (◆) by month over a four-month window, each card marked with its category's colour, a legend above and the name on hover (delivered or reached before it, and due after it, folded into clickable lists; open work planned before it stays visible, flagged overdue), each key deliverable's **delivery journey** (its parts by stage, from the WBS's milestones), under the Essential 4 a folded **who did the work by role** (hours per person by role, never leverage), top risks (each card at an executive's length: the statement as written, one sentence; the response as the Action Plan's summary paragraph; the latest update, earlier ones folded) | `report.py status "<project folder>" [--records "<sprint records>"] [--sprint <ID>] [--as-of YYYY-MM-DD]` | `<project folder>/Reports/Status/<date> Status.*` |
 | **Project charter**, on demand, for someone who reads none of the registers (a reviewer, a sponsor, a client): the project on one page. The brief's executive statement as its purpose, its outcome and done-when with *Stop if*, measures (baseline to target, no current values), scope, approach and who it is for; on the side the brief's size and what it serves, appetite and budget, key deliverables (open ones by date, delivered ones folded), stakeholders and communications, and the top risks. Each section names its source; a missing one says so (*No Project Brief yet*, *A lean brief*). Nothing is rated, so it can be shared straight away | `report.py charter "<project folder>" [--as-of YYYY-MM-DD]` | `<project folder>/Reports/Charter/<date> Charter.*` |
+| **Release plan**, on demand: what is due to go out, a lane per project on a month axis (last month to five ahead). Its rows are the project's content plans, its communications and its releases. Beside the lane, **Undecided** lists campaign candidates, committed pieces with no date, and communications sent on an event. Above the lanes, a load line counts items per month; findings sit at the foot. Read only | `report.py release-plan [--project "<project folder>" ...] [--from YYYY-MM] [--months N] [--as-of YYYY-MM-DD]`, run in the project folder or naming it | `<first project>/Reports/Release Plan/<date> Release Plan.*` |
 
 A project folder is any folder holding the project's WBS register and, optionally, its RAID register; they are found by their `meta.kind`, so their file names do not matter. Pass every project the sprint spans to `sprint`; it refuses a sprint not yet planned, since nothing is committed. Without `--records`, `status` cannot read the sprint's capacity or confidence, and says less about Resources and Mood.
 
 The sprint records must carry structured goals (goal IDs, *Done when*, an `Area` and `Goal` column on committed items), which `sprint_record.py plan` writes. A record from before that reads as unstructured, and its goals are left out rather than guessed.
+
+## The release plan
+
+**Each source is read by its owner's rules, never decided again here.**
+- **Content (`content-system/`):** read by its contracts. A piece sits where `content-review`'s roadmap puts it (*Where a piece sits*). An always-on plan shows published ÷ target per channel per month, scored only from its `Started` month and never for the month in progress.
+- **Communications (`stakeholder-manager`):** projected from `Last Done` by its cadence rule. A `content:` communication is shown on the plan it points to, not as a sending. A project with no stakeholder register has no communications to draw; the solo default is not drawn.
+- **Releases (`wbs-manager`):** a WBS release at its shipped date, else its plan, else its baseline, with its scope counts.
+
+**Which projects.** The folder it runs in, or each `--project`, one lane each. A content system shared by several projects gives each the strategies scoped to it (`projects/atlas` to Atlas); the rest get lanes of their own. A project that holds nothing goes on one line, *Nothing to go out*. Each lane's header says which sources were not found.
+
+**Overdue is derived when the page is drawn**, from the record's `as_of`, and is never stored. The findings are derived the same way:
+- a committed piece with no date (an unresolved Ref included);
+- an overdue piece;
+- an always-on month below target;
+- an overdue communication;
+- a `content:` channel whose plan is not found;
+- a plan with no `Serves`.
+
+Each finding names the file or row it comes from. Fixing one is the owning tool's job, on the user's word.
+
+**A scenario is for deciding, and changes nothing.** To use one:
+1. Write `Reports/Release Plan/Scenarios/<name>.json` (or any path) as `{"name": ..., "proposals": [{"ref": ..., "month": "Feb-27", "note": ...}]}`. The month takes any form `dates.py` reads, or `YYYY-MM`.
+2. Run `report.py release-plan --scenario <name|file>`.
+
+A ref is one of:
+- `content: <scope> › <plan> › <working title>`, for a piece in a plan;
+- `<WBS scope>#<ID>`, for a content piece by its Ref, or otherwise a WBS row;
+- `<WBS scope>#R<n>`, for a release;
+- `<project>#C.<n>`, for a communication.
+
+The page is written beside the scenario file, never at the plan's own path. Proposals are drawn *proposed* beside any real date, and the banner names what it could not resolve. Deciding a scenario means committing the pieces (`content-plan-author`) and planning them (`wbs-manager`). Write the scenario file when the user talks dates through ("put the launch post in February").
 
 ## Running a report
 

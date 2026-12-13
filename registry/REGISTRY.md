@@ -59,7 +59,7 @@ python install.py add <skill> --into <your-project>
 
 **TSP.9 Daily Loop** — The morning plan and the evening stand-up as one tool, sharing one Markdown record per day. The evening reviews the day from git, the WBS and the day's notes, raises a sprint ceremony that is due, chooses one to three frogs for tomorrow and closes the record; the morning confirms the frogs and opens the next. A calendar, a task tracker and inboxes are described as adaptations, not shipped.
 
-**TSP.10 Reporting** — The project status report and the sprint update, each a JSON record and an HTML view generated from the WBS, RAID and the sprint records. The status report proposes the Essential 4 (On Time, On Scope, On Quality, Resources) with their evidence for the owner to confirm or override with a reason; the sprint update sets the last sprint's outcome beside the new sprint's commitments across projects, with the sprint's cards as a board on its own tab. Both open with an executive summary drafted in plain language and confirmed by the owner.
+**TSP.10 Reporting** — The project status report and the sprint update, each a JSON record and an HTML view generated from the WBS, RAID and the sprint records. The status report proposes the Essential 4 (On Time, On Scope, On Quality, Resources) with their evidence for the owner to confirm or override with a reason; the sprint update sets the last sprint's outcome beside the new sprint's commitments across projects, with the sprint's cards as a board on its own tab. Both open with an executive summary drafted in plain language and confirmed by the owner. Also the project charter, the project on one page, and the release plan: a project's content pieces, communications and releases on one month axis, with scenarios of pencilled dates for deciding.
 
 **TSP.11 Weekly Review** — The weekly level between the daily loop and the sprint, with its own Markdown record per review. It reads the week's day records, goes over the work beyond the sprint in the registers (rows falling due outside it, RAID entries past their review date), checks mid-sprint whether the sprint is on track and scans the open risks, places the week ahead, and routes what it finds rather than acting on it. A task tracker, a calendar, inboxes and a goal tracker are described as adaptations, not shipped.
 
@@ -88,4 +88,4 @@ python install.py add <skill> --into <your-project>
 
 ---
 
-Generated from `registry/TSP Register.json` on 2026-11-04.
+Generated from `registry/TSP Register.json` on 2026-12-13.

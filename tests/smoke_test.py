@@ -2545,6 +2545,138 @@ DAY_SECTIONS = ["## Today's update", "## Next steps", "## Risks/Blockers",
                 "## Notes", "### Morning"]
 
 
+def test_release_plan(root, scratch):
+    """The release plan on a project built with AKOS's own tools, its content
+    system at the project root: content pieces where the content roadmap puts
+    them, communications projected by their cadence, a WBS release, what is
+    undecided, and a scenario drawn apart from the canonical page. Read only."""
+    import glob
+    import hashlib
+    print("\nTSP.10 Reporting: the release plan")
+    scripts = os.path.join(root, "TSP", REPORT_TOOL, "reporting", "scripts")
+    report = os.path.join(scripts, "report.py")
+    wbs_dir = os.path.join(root, "TSP", "TSP.1 WBS Register", "wbs-manager", "scripts")
+    wbs = os.path.join(wbs_dir, "wbs.py")
+    stk_dir = os.path.join(root, "TSP", STK_TOOL, STK_SKILL, "scripts")
+    stk = os.path.join(stk_dir, "stk.py")
+    work = os.path.join(scratch, "release-plan")
+    project, conv = os.path.join(work, "atlas"), os.path.join(work, "conventions.json")
+    mgmt = os.path.join(project, "0. PrjMgm")
+    os.makedirs(mgmt)
+    reg = os.path.join(mgmt, "WBS Atlas.json")
+    for label, cmd in [
+            ("create the WBS", [os.path.join(wbs_dir, "create_wbs.py"), reg, "Atlas"]),
+            ("", [wbs, "sprints", "seed", conv, "--scope", "Atlas", "--year", "2026", "--anchor", "2026-07-19"]),
+            ("", [wbs, "sprints", "import", reg, "--from", conv]),
+            ("rows for two pieces and a feature", [wbs, "add", reg, "Planned piece", "--planned-end", "Feb-27"]),
+            ("", [wbs, "add", reg, "Undated piece"]),
+            ("", [wbs, "add", reg, "Pilot scope", "--type", "Feature"]),
+            ("a release", [wbs, "release", "add", reg, "Pilot", "--baseline", "Mar-27"]),
+            ("", [wbs, "set", reg, "--id", "3", "--release", "R1"]),
+            ("a stakeholder register", [os.path.join(stk_dir, "create_stk.py"), mgmt, "--scope", "Atlas"])]:
+        ok, out = run(cmd, work)
+        if not ok or label:
+            if not check(label or "setup", ok, out[:300]):
+                return
+    stk_reg = next(iter(glob.glob(os.path.join(mgmt, "**", "Stakeholders Atlas.json"), recursive=True)), None)
+    for cmd in ([stk, "add-comm", stk_reg, "Monthly letter", "--cadence", "monthly"],
+                [stk, "done", stk_reg, "--id", "C.1", "--on", "2026-11-10"],
+                [stk, "add-comm", stk_reg, "Launch mail", "--cadence", "on event: launch"],
+                [stk, "add-comm", stk_reg, "Posts", "--channel", "content: projects/atlas › Always"]):
+        ok, out = run(cmd, work)
+        if not check("communications: " + cmd[1], ok, out[:300]):
+            return
+    cs = os.path.join(project, "content-system")
+    files = {
+        os.path.join(cs, "strategies", "projects", "atlas.md"): "\n".join([
+            "## Plan: Always", "**Serves:** OBJ-1", "**Shape:** always-on", "**Channel:** blog",
+            "**Monthly target:** blog 1", "**Started:** 2026-10", "",
+            "## Plan: Arc", "**Serves:** OBJ-1", "**Shape:** campaign", "**Channel:** blog", "",
+            "| Working title | Type | Channel | Pillar | Bundle | WBS | Piece |", "|---|---|---|---|---|---|---|",
+            "| Planned piece | article | blog | | | Atlas#1 | |",
+            "| Undated piece | article | blog | | | Atlas#2 | |",
+            "| Idea | article | blog | | idea | | |", ""]),
+        os.path.join(cs, "posts", "2026-11-03-out", "backbone.md"):
+            "---\nscope: projects/atlas\nstatus: published\npublished: 2026-11-03\n---\n",
+        os.path.join(cs, "posts", "index.md"): "\n".join([
+            "| Date | Title | Type | Channel | Scope | Published | Link |", "|---|---|---|---|---|---|---|",
+            "| 2026-11-03 | Out | article | blog | projects/atlas | 2026-11-03 | [2026-11-03-out/blog-article.md](2026-11-03-out/blog-article.md) |", ""])}
+    for path, text in files.items():
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        io.open(path, "w", encoding="utf-8", newline="\n").write(text)
+
+    def tree():
+        h = hashlib.sha256()
+        for base in (cs, mgmt):
+            for here, dirs, names in sorted(os.walk(base)):
+                dirs.sort()
+                for n in sorted(names):
+                    h.update(n.encode("utf-8") + open(os.path.join(here, n), "rb").read())
+        return h.hexdigest()
+    before = tree()
+    ok, out = run([report, "release-plan", "--as-of", "2026-12-13"], project)
+    rec_path = os.path.join(project, "Reports", "Release Plan", "2026-12-13 Release Plan.json")
+    if not check("release plan: run in the project, it writes into its Reports", ok and os.path.isfile(rec_path), out[:400]):
+        return
+    check("release plan: no register and no content file is written", tree() == before)
+    rec = json.load(io.open(rec_path, encoding="utf-8"))
+    page = io.open(rec_path[:-5] + ".html", encoding="utf-8").read()
+    lane = rec["scopes"][0]
+    check("release plan: one lane, named by the project's registers", [l["name"] for l in rec["scopes"]] == ["Atlas"],
+          str([l["name"] for l in rec["scopes"]]))
+    arc = next((p for p in lane["plans"] if p["name"] == "Arc"), {"items": []})
+    at = {i["title"]: i for i in arc["items"]}
+    check("release plan: a committed piece sits at its row's Planned End",
+          at.get("Planned piece", {}).get("date_text") == "Feb-27", str(at.get("Planned piece")))
+    check("release plan: an undated row and a candidate are undecided, never on a month",
+          not at.get("Undated piece", {}).get("date") and at.get("Idea", {}).get("state") == "candidate"
+          and "candidate</b> · Idea" in page.split('<td class="rp-lab">Undecided</td>', 1)[-1].split("</tr>", 1)[0])
+    comms = {c["id"]: c for c in lane["comms"]}
+    due = [m["date"] for m in comms.get("C.1", {}).get("markers") or [] if m["kind"] == "due"]
+    check("release plan: a monthly communication is projected from its Last Done",
+          due[:2] == ["2026-12-10", "2027-01-10"], str(due))
+    check("release plan: an on event communication is only undecided", comms.get("C.2", {}).get("event") is True)
+    always = next((p for p in lane["plans"] if p["name"] == "Always"), {"pointers": [], "rate": []})
+    check("release plan: a content communication points to its plan", "Atlas C.3" in always["pointers"], str(always["pointers"]))
+    check("release plan: an always-on plan counts published against target",
+          any(r["month"] == "2026-11" and r["published"] == 1 and r["target"] == 1 for r in always.get("rate") or []))
+    check("release plan: a WBS release at its baseline, with its scope counts",
+          lane["releases"] and lane["releases"][0]["date_text"] == "Mar-27" and "1 in" in lane["releases"][0]["counts"],
+          str(lane["releases"]))
+    check("release plan: overdue is drawn in words, never stored", "overdue" not in json.dumps(rec) and "Findings" in page)
+
+    bare = os.path.join(work, "bare")
+    os.makedirs(bare)
+    run([os.path.join(wbs_dir, "create_wbs.py"), os.path.join(bare, "WBS Bare.json"), "Bare"], work)
+    ok, out = run([report, "release-plan", "--project", bare, "--as-of", "2026-12-13"], work)
+    brec = os.path.join(bare, "Reports", "Release Plan", "2026-12-13 Release Plan.json")
+    bpage = io.open(brec[:-5] + ".html", encoding="utf-8").read() if os.path.isfile(brec) else ""
+    check("release plan: a project with no content system or stakeholders says what it did not find",
+          ok and "no content system found" in bpage, out[:300])
+
+    scen = os.path.join(project, "Reports", "Release Plan", "Scenarios", "try.json")
+    os.makedirs(os.path.dirname(scen))
+    io.open(scen, "w", encoding="utf-8").write(json.dumps({"name": "Try", "proposals": [
+        {"ref": "content: projects/atlas › Arc › Idea", "month": "Mar-27"},
+        {"ref": "Atlas#1", "month": "Jan-27"}, {"ref": "Atlas#R1", "month": "2027-04"},
+        {"ref": "Atlas#C.9", "month": "Apr-27"}]}))
+    listing = sorted(os.listdir(os.path.dirname(rec_path)))
+    ok, out = run([report, "release-plan", "--as-of", "2026-12-13", "--scenario", "try"], project)
+    spage = io.open(scen[:-5] + ".html", encoding="utf-8").read() if os.path.isfile(scen[:-5] + ".html") else ""
+    check("release plan: a scenario draws proposals beside the real date, apart from the canonical page",
+          ok and "3 drawn, 1 not drawn" in out and "proposed</b> · Planned piece · Jan-27 (now Feb-27)" in spage
+          and sorted(os.listdir(os.path.dirname(rec_path))) == listing, out[:300])
+
+    # Same-day notes read newest first, in a field as in a RAID card's log.
+    if scripts not in sys.path:
+        sys.path.insert(0, scripts)
+    import report as RPT
+    parts = RPT.text_parts("2026-12-01: first.\n2026-12-01: second.\n2026-11-30: older.")
+    order = [x["t"] for x in parts[-1].get("entries", [])] if parts else []
+    check("reports: a field's notes from the same day read newest first",
+          order[:2] == ["second.", "first."], str(order))
+
+
 def test_daily_loop(root, scratch):
     """TSP.9 has no code; what can break is the contract between its flows.
 
@@ -3685,6 +3817,7 @@ def main():
         test_onboarding(root, scratch)
         test_team_tools(root, scratch)
         test_reporting(root, scratch)
+        test_release_plan(root, scratch)
         test_shared_modules(root, scratch)
         test_docs_match_code(root, scratch)
 

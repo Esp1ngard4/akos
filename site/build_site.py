@@ -78,7 +78,7 @@ FIRST_HOUR = [
      "get": "The statement the whole team reads first.",
      "link": ("Atlas's brief", REPO + "/blob/main/site/atlas/Project%20Brief.md"),
      "fixture": ("Project Brief.md", PLAN + "/15. Project Brief.md"),
-     "run": [("project-definition-manager", "brief.py", ["check", PLAN])]},
+     "run": [("project-definition-manager", "brief.py", ["check", PLAN, "--today", AS_OF.isoformat()])]},
     {"title": "Break the work down",
      "say": "Add the self-service sign-up as a key deliverable, with four features: the form, email verification, the identity check and the welcome.",
      "agent": "Adds each row under its parent with a stable ID, holding every field to the register's own vocabulary.",

@@ -4,11 +4,12 @@
 
 Say how the work is going, to someone who does not read the registers. Reports are generated from the WBS, RAID and the sprint records, never written from memory, and each one opens with a short summary that a stakeholder can follow without any of the codes the registers use.
 
-Three reports ship:
+Four reports ship:
 
 - **The project status report**: what the project is for and whether it is getting there (its outcome and measures, from the project's brief), then the *Essential 4* (On Time, On Scope, On Quality, Resources), each proposed from the registers with its evidence and confirmed by the person who owns the project, plus the decisions and help the project needs, its key deliverables by month and its top risks.
 - **The sprint update**, after sprint planning: the last sprint's outcome beside the new sprint's commitments, across every project the sprint touches, with the sprint's cards as a board on a tab of their own.
 - **The project charter**, on demand: the project on one page for someone who reads none of the registers, from its brief and its registers, each section naming its source.
+- **The release plan**, on demand: what a project is about to release (its content pieces, its communications and its releases) on one month axis, with what is not yet decided beside it, and scenarios of pencilled dates for deciding.
 
 Any of them can be shared outside the work as a filtered copy (`export`), as HTML and optionally PDF.
 
@@ -21,18 +22,20 @@ Any of them can be shared outside the work as a filtered copy (`export`), as HTM
 | Both reports | Run every sprint on real work in their original setting, where the status report is generated at the sprint close-out and the sprint update after planning |
 | As shipped here | Exercised end to end on a scratch project built with AKOS's own tools (`tests/smoke_test.py`); **not yet used on real work in this form** |
 | Sharing and the charter | Audiences, the external copy and the charter run in their original setting since October; here they are exercised by the smoke test only |
+| The release plan | Run on real work in its original setting since December, across several areas and projects; here exercised by the smoke test only |
 
 ## Components
 
 | Component | Location | Purpose |
 |---|---|---|
 | This document | `TSP.10 Reporting/` | What the reports are for and why they are shaped as they are |
-| `reporting` | `reporting/SKILL.md`, `reporting/scripts/report.py` | The reports, the confirm flow and the rules for the executive summary |
+| `reporting` | `reporting/SKILL.md`, `reporting/scripts/report.py`, `reporting/scripts/release_plan.py` | The reports, the confirm flow and the rules for the executive summary; the release plan in a module of its own, run through `report.py` |
+| A release plan | `<project>/Reports/Release Plan/<date> Release Plan.json` and `.html`; a scenario `Reports/Release Plan/Scenarios/<name>.json`, its page `<name>.html` beside it | The plan's record and view, regenerated whole on each run; a scenario's page, never at the plan's own path |
 | Each report's record | `<project>/Reports/Status/<date> Status.json`; `Reports/Sprint Update/<sprint ID> Sprint Update.json` beside the sprint records | **Source of truth for a report**: what it found, then the confirmations, overrides and summary |
 | Each report's view | the same name, `.html` | Generated from the record; never edited by hand |
 | A shared copy | `<name> (external).html` (and `.pdf`), beside the record | What goes to someone outside the work, from `export` |
 
-**Dependencies.** `wbs-manager` (TSP.1) and `sprint-facilitator` (TSP.8) are required: the reports read the WBS through the WBS tool's own modules and `metrics`, and the sprint goals through `sprint_record.py goals`. `raid-manager` (TSP.2) is optional; without a RAID register the reports carry no risks, Changes or help. `stakeholder-manager` (TSP.13) is optional; without it every project runs on the solo default.
+**Dependencies.** `wbs-manager` (TSP.1) and `sprint-facilitator` (TSP.8) are required: the reports read the WBS through the WBS tool's own modules and `metrics`, and the sprint goals through `sprint_record.py goals`. `raid-manager` (TSP.2) is optional; without a RAID register the reports carry no risks, Changes or help. `stakeholder-manager` (TSP.13) is optional; without it every project runs on the solo default. The content system (TSP.6) is optional and read only by the release plan, from the `content-system/` folder its skills keep at the project root.
 
 ## What the SKILL.md covers (and this document doesn't repeat)
 
@@ -66,7 +69,15 @@ Any of them can be shared outside the work as a filtered copy (`export`), as HTM
 
 **The board and the WBS dashboard are one model.** A dashboard is one project's, so its Current Sprint tab shows one project; the update shows all of them. Both take their cards, and the deliverable each card serves, from `wbs.py`'s `sprint_board()`, so a card sits in the same lane in either. The update's board is a snapshot as of its date; rerunning the update mid-sprint refreshes it and keeps the confirmed summary.
 
+**What is about to go out is seen whole in one place.** Content plans, communications and releases are each held by their own tool, so the sequence and load of what a project releases was never visible together. The release plan draws them on one month axis. It reads each source by that source's own rules rather than deciding them again: a piece sits where the content roadmap puts it (content-review, *Where a piece sits*), a communication falls due by the Stakeholder Register's cadence rule, a release is the WBS's. So it can never disagree with the tool that owns the fact. What has no date is listed beside the lane, never placed on a month, because the gap is what the plan exists to show.
+
+**A plan for deciding holds dates nobody has committed to, without them passing for commitments.** A scenario is a separate file of pencilled dates, drawn dashed and labelled *proposed* beside any real date, under a banner, on a page of its own. Deciding it is done in the tools that own the facts (committing a piece, planning a row), never by this one, which writes nothing.
+
+**The project it runs in, by default.** Run in a project folder, the release plan draws that project; `--project` names others, each a lane, a content system shared between them splitting its strategies by the project each names. Every source is optional, and the page says which it did not find.
+
 ## Relationship to other tools
+
+- **Content System (TSP.6)**: the release plan reads its strategies, plans, arcs, piece folders and index, by its contracts. Read only.
 
 - **Team Status Board (TSP.15)**: where a board exists, the status report says when it was last consolidated, since the WBS is only as fresh as that.
 - **WBS Register (TSP.1)**: the source of deliverables, baselines, closures and sprint membership. The reports never write to it.
@@ -93,8 +104,8 @@ Any of them can be shared outside the work as a filtered copy (`export`), as HTM
 
 | Version | Date | Changes |
 |---|---|---|
+| v1.15 | 2026-12-13 | **The release plan.** `report.py release-plan`: a project's content pieces, communications and releases on one month axis (last month to five ahead), with what is undecided beside the lane, a load line and findings, from the project it runs in or several named with `--project`. Scenario mode draws a file of pencilled dates as *proposed*, on a page of its own. Read only; the code is `release_plan.py`. Also: notes from the same day, in a RAID card's log and in a field, read newest first. |
 | v1.14 | 2026-11-17 | **People, roles and leverage** (TD.1 v1.29). The sprint update carries who did the last sprint's work across its projects: per person, hours by role, roles played, capacity from the sprint record (a team's record has a Capacity by person table, read through the record's own reader) and leverage, with a Leverage tile and its trend beside Goals met and Delivered, and a folded section, last in the card, where each person's leverage stands out above the role bar and chips. The status report's Resources gains each person's hours by role as evidence, never leverage and never moving the rating, because a project's share of a person's capacity can only be assumed. |
 | v1.13 | 2026-11-16 | **On Scope says the next release's scope** (TD.1 v1.28). Where the WBS has releases, On Scope's evidence gains a line with the next planned release's in (with done), moved, deferred and undecided counts and the Musts still undecided, read from `wbs.py`; the record's facts carry it as `next_release` for the summary. The rating is unchanged. |
-| v1.12 | 2026-11-09 | **A roadmap card shows its category, as a colour.** The calendar groups a project's work by category (v1.10); the roadmap showed none, so a reader switching views lost which group a card belonged to. Each roadmap card now carries its effective category (its own, else its nearest categorised ancestor's, TD.1 v1.25) as a colour stripe on its edge, named on hover and in a legend above each project's months; within a month, cards sit by category. The calendar's category headings carry the same colour. A colour follows its category by its place in the project's list (six colours, then grey, never a reused one); they avoid the status colours and were validated for colour-blind separation between neighbours, light and dark each with its own steps. Not taken: headings inside the months, and a text tag on each card (too many words). Also: a narrow calendar column shortens its year ('27). Records written before render as before. |
 
 Earlier entries are not kept here. This repository is version-controlled, so the full history of this document is in its git log; a copy of the system kept outside version control should snapshot to `PreviousV/` instead, per `method/05-versioning-discipline.md`.

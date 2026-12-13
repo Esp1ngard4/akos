@@ -115,7 +115,7 @@ and the `TSP` folder together, so everyone who clones gets the same tools. Later
 | TSP.7 | [Notebook Manager](https://esp1ngard4.github.io/akos/tools/notebook-manager.html) | Files notes and a diary in plain Markdown | `notebook-capture` |
 | TSP.8 | [Sprint Ceremonies](https://esp1ngard4.github.io/akos/tools/sprint-ceremonies.html) | Runs grooming, planning, close-out and the retro with you, and writes each record | `sprint-facilitator`, `sprint-planning-precheck` |
 | TSP.9 | [Daily Loop](https://esp1ngard4.github.io/akos/tools/daily-loop.html) | Plans your morning and closes your day, one record per day | `daily-loop-facilitator` |
-| TSP.10 | [Reporting](https://esp1ngard4.github.io/akos/tools/reporting.html) | Drafts the status report and the sprint update from the records, for a person to rate | `reporting` |
+| TSP.10 | [Reporting](https://esp1ngard4.github.io/akos/tools/reporting.html) | Drafts the status report and the sprint update from the records, for a person to rate, and lays out what a project is about to release | `reporting` |
 | TSP.11 | [Weekly Review](https://esp1ngard4.github.io/akos/tools/weekly-review.html) | Checks the week: what falls due beyond the sprint, whether the sprint is on track, the week ahead | `weekly-review-facilitator` |
 | TSP.12 | [Action Tracker](https://esp1ngard4.github.io/akos/tools/action-tracker.html) | Keeps the small actions a session agrees, each with its owner | `action-tracker-manager` |
 | TSP.13 | [Stakeholder Register](https://esp1ngard4.github.io/akos/tools/stakeholder-register.html) | Knows who hears what and when, and says what is due to whom | `stakeholder-manager` |
