@@ -14,6 +14,7 @@
     python wbs.py migrate <register> [--apply]
     python wbs.py sprints seed   <conventions.json> --scope "Project name" --year 2026
     python wbs.py sprints import <register> --from <conventions.json>
+    python wbs.py sprints extend [--root <folder>] --year 2027 [--dry-run]
 
 These are the operations with rules attached - claiming an ID that is never
 reused, refusing a Parent that does not exist or that would close a cycle,
@@ -619,6 +620,47 @@ def sprint_on(data, stamp):
     return None
 
 
+SPRINT_ID = re.compile(r"^S(\d{2})\.Q(\d)\.(\d+)$")
+
+
+def calendar_end(data):
+    """(last sprint ID, its last day), or None for a register with no calendar."""
+    order = sprint_order(data)
+    if not order:
+        return None
+    return order[-1], sprint_calendar(data)[order[-1]][1]
+
+
+def calendar_end_hint(data):
+    """Where the calendar ends and the command that extends it: the line a
+    refusal at the calendar's end gives, so the stall is fixed on the spot."""
+    end = calendar_end(data)
+    if not end:
+        return "This register has no sprint calendar.\n  run: wbs.py sprints import"
+    last, ends = end
+    year = int(ends[:4]) if ends else date.today().year
+    starts = sprint_calendar(data)[last][0] or ""
+    if starts[:4] == str(year):
+        year += 1
+    return ("The calendar ends on %s (%s, its last sprint). To add %d's sprints:\n"
+            "  run: wbs.py sprints extend --year %d   (from the workspace folder, or with --root)"
+            % (ends, last, year, year))
+
+
+def past_calendar(data, value):
+    """True when a sprint ID is later than the calendar's last sprint."""
+    end, m = calendar_end(data), SPRINT_ID.match(value or "")
+    last = SPRINT_ID.match(end[0]) if end else None
+    return bool(m and last) and tuple(map(int, m.groups())) > tuple(map(int, last.groups()))
+
+
+def unknown_sprint(data, value):
+    """The refusal for a sprint ID the calendar does not hold."""
+    if past_calendar(data, value):
+        return "%r is past the end of this register's calendar.\n%s" % (value, calendar_end_hint(data))
+    return "%r is not a sprint in this register's calendar." % value
+
+
 def apply_sprints(data, row, edit, log):
     """Write the sprint fields, refusing an ID the calendar never had.
 
@@ -636,6 +678,8 @@ def apply_sprints(data, row, edit, log):
             log.change("%s cleared" % field)
             continue
         if known and value not in known:
+            if past_calendar(data, value):
+                sys.exit(unknown_sprint(data, value))
             sys.exit("%r is not a sprint in this register's calendar.\n"
                      "  known: %s" % (value, ", ".join(sorted(known))))
         if not known:
@@ -662,6 +706,8 @@ def apply_sprints(data, row, edit, log):
         sys.exit("This register has no sprint calendar to check %r "
                  "against.\n  run: wbs.py sprints import" % value)
     if value not in known:
+        if past_calendar(data, value):
+            sys.exit(unknown_sprint(data, value))
         sys.exit("%r is not a sprint in this register's calendar.\n"
                  "  known: %s" % (value, ", ".join(sorted(known))))
     if value == row.get(SPRINT_PLANNED):
@@ -909,6 +955,11 @@ def pull_in_gate(data, row, edit, log):
     pulled, outside = edit.pulled_in, edit.outside_sprint
     status = row.get("Status")
     sprint = current_sprint(data)
+    end = calendar_end(data)
+    if (status in STARTS_WORK and status != edit.was and not sprint and end
+            and end[1] and date.today().isoformat() > end[1]):
+        log.note("no sprint runs today, so this was not checked against one. "
+                 + calendar_end_hint(data).replace("\n  run:", " Run:"))
     if status not in STARTS_WORK or status == edit.was or not sprint:
         if pulled or outside:
             sys.exit("--pulled-in and --outside-sprint answer a move to Implementing "
@@ -1315,7 +1366,7 @@ def cmd_closeout(args):
     if not known:
         sys.exit("This register has no sprint calendar.\n  run: wbs.py sprints import")
     if sprint not in known:
-        sys.exit("%r is not a sprint in this register's calendar." % sprint)
+        sys.exit(unknown_sprint(data, sprint))
     status = row.get("Status")
     if status == "Done":
         sys.exit("Item %s is Done: a finished row is closed, not closed out. Finished "
@@ -1365,13 +1416,13 @@ def cmd_closeout(args):
             sys.exit("A carry goes to the next sprint (%s). For a later one: --outcome land "
                      "--target <sprint>." % (nxt or "none in the calendar"))
         if not nxt:
-            sys.exit("The calendar holds no sprint after %s: import the next sprints first." % sprint)
+            sys.exit("The calendar holds no sprint after %s.\n%s" % (sprint, calendar_end_hint(data)))
         target = nxt
     elif outcome == "land":
         if not args.target:
             sys.exit("Landing needs --target: the sprint whose planning looks at it again.")
         if args.target not in known:
-            sys.exit("%r is not a sprint in this register's calendar." % args.target)
+            sys.exit(unknown_sprint(data, args.target))
         if order.index(args.target) <= at:
             sys.exit("%s is not after %s." % (args.target, sprint))
         if args.target == nxt:
@@ -3896,6 +3947,119 @@ def cmd_sprints_import(args):
     return finish(args, data, "  imported from %s" % args.source)
 
 
+def conventions_files(root):
+    """Every agile-conventions file under a root."""
+    found = []
+    for here, dirs, files in os.walk(root):
+        dirs[:] = sorted(d for d in dirs if d not in SKIP_DIRS)
+        for name in sorted(files):
+            if name.endswith(".json"):
+                path = os.path.join(here, name)
+                try:
+                    with open(path, encoding="utf-8") as fh:
+                        if json.load(fh).get("meta", {}).get("kind") == "agile-conventions":
+                            found.append(path)
+                except (IOError, ValueError):
+                    pass
+    return found
+
+
+def nearest(path, candidates):
+    """The candidate sharing the longest folder path with `path`; None on a tie
+    that would make the choice a guess."""
+    here = os.path.normcase(os.path.dirname(os.path.abspath(path)))
+    scored = []
+    for c in candidates:
+        there = os.path.normcase(os.path.dirname(os.path.abspath(c)))
+        try:
+            common = os.path.commonpath([here, there])
+        except ValueError:
+            continue
+        scored.append((len(common), c))
+    if not scored:
+        return None
+    scored.sort(reverse=True)
+    if len(scored) > 1 and scored[0][0] == scored[1][0]:
+        return None
+    return scored[0][1]
+
+
+def extend_conventions(path, year):
+    """The conventions file with `year`'s sprints added from its own cadence:
+    (data, [added sprint rows]), or a refusal. Sprints already there are never
+    changed; a year that would leave a gap after the calendar's end is refused."""
+    data = R.load(path)
+    rows = data.get("sprints") or []
+    if not rows:
+        sys.exit("%s holds no sprints to continue from: seed it first (wbs.py sprints seed)." % path)
+    last = max(rows, key=lambda r: r.get("Starts") or "")
+    cadence = data.get("meta", {}).get("settings", {}).get("cadence", {})
+    length = int(cadence.get("length_days") or 14)
+    have = {r.get("Sprint") for r in rows}
+    series = [x for x in sprint_series(year, date.fromisoformat(last["Starts"]), length) if x[0] not in have]
+    if series and series[0][1] > date.fromisoformat(last["Ends"]) + timedelta(days=1):
+        sys.exit("%s ends on %s: extending to %d would leave a gap. Extend %d first."
+                 % (path, last["Ends"], year, int(last["Ends"][:4]) + (0 if last["Ends"][:4] != last["Starts"][:4] else 1)))
+    added = [{"Sprint": sid, "Starts": a.isoformat(), "Ends": b.isoformat()} for sid, a, b in series]
+    data["sprints"] = rows + added
+    seeded = cadence.get("seeded_for")
+    seeded = seeded if isinstance(seeded, list) else ([seeded] if seeded else [])
+    if added and year not in seeded:
+        data.setdefault("meta", {}).setdefault("settings", {}).setdefault("cadence", {})["seeded_for"] = sorted(seeded + [year])
+    return data, added
+
+
+def cmd_sprints_extend(args):
+    """Add a year's sprints to every conventions file under a root, and import
+    them into every register there that runs in sprints: each from the
+    conventions file nearest it. Adds only; a sprint already in a calendar is
+    never changed, and a register with no calendar is not run agile and is left
+    alone."""
+    root = args.root or os.getcwd()
+    convs = conventions_files(root)
+    if not convs:
+        sys.exit("No agile-conventions file under %s: seed one first (wbs.py sprints seed)." % root)
+    plan = {c: [] for c in convs}
+    for reg in wbs_registers(root):
+        if not (R.load(reg).get(SPRINTS) or []):
+            continue
+        source = nearest(reg, convs)
+        if not source:
+            print("  %s: two conventions files are equally near - import it by hand." % os.path.relpath(reg, root))
+            continue
+        plan[source].append(reg)
+    written = 0
+    for source in convs:
+        conv, added = extend_conventions(source, args.year)
+        name = os.path.relpath(source, root)
+        if added:
+            print("%s: + %d sprint(s), %s -> %s" % (name, len(added), added[0]["Sprint"], added[-1]["Sprint"]))
+        else:
+            print("%s: holds %d already" % (name, args.year))
+        if added and not args.dry_run:
+            R.save(source, conv)
+        incoming = {r["Sprint"]: r for r in conv["sprints"]}
+        for reg in plan[source]:
+            label = os.path.relpath(reg, root)
+            data = R.load(reg)
+            have = {r.get("Sprint") for r in data.get(SPRINTS) or []}
+            new = [incoming[k] for k in sorted(incoming, key=lambda k: incoming[k]["Starts"]) if k not in have]
+            if not new:
+                print("  %s: calendar already holds them" % label)
+                continue
+            print("  %s: + %d sprint(s)" % (label, len(new)))
+            if args.dry_run:
+                continue
+            data[SPRINTS] = sorted((data.get(SPRINTS) or []) + [dict(r) for r in new],
+                                   key=lambda r: r.get("Starts") or "")
+            R.save(reg, data)
+            written += 1
+            for vname, _reason in R.stale_views(reg):
+                print("    note: %s is now stale - rerun refresh_wbs.py" % vname)
+    print("\n  dry run - nothing written." if args.dry_run else "\n  %d register(s) extended." % written)
+    return 0
+
+
 # --------------------------------------------------------------------------- #
 # The daily check: rows pulled into the sprint that its record does not name
 # yet. Every WBS register under a root, found by meta.kind, so one created
@@ -3976,6 +4140,10 @@ def cmd_pullins(args):
     sprint = args.sprint or next((current_sprint(d) for _p, d in regs if current_sprint(d)), None)
     if not sprint:
         print("No sprint runs today in any register's calendar: nothing to check.")
+        today = date.today().isoformat()
+        ended = [d for _p, d in regs if calendar_end(d)]
+        if ended and all(calendar_end(d)[1] and calendar_end(d)[1] < today for d in ended):
+            print(calendar_end_hint(max(ended, key=lambda d: calendar_end(d)[1])))
         return 0
     record = (os.path.join(args.records, sprint + ".md") if args.records
               else find_record(root, sprint))
@@ -4376,6 +4544,14 @@ def main():
                    help="drop sprints even when items still reference them")
     s.add_argument("--dry-run", action="store_true")
     s.set_defaults(func=cmd_sprints_import)
+
+    s = sps.add_parser("extend", help="add a year's sprints to every conventions file "
+                                      "and register under a folder")
+    s.add_argument("--year", type=int, required=True)
+    s.add_argument("--root", help="the folder whose conventions files and registers are "
+                                  "extended (default: the current one)")
+    s.add_argument("--dry-run", action="store_true")
+    s.set_defaults(func=cmd_sprints_extend)
 
     args = p.parse_args()
     if not getattr(args, "func", None):

@@ -3777,6 +3777,69 @@ def test_effort_and_splits(root, scratch):
     check("dashboard: the Verification tab is there", "Verification" in page)
 
 
+def test_calendar_extend(root, scratch):
+    """One command extends every calendar under a folder to a year; the end of
+    a calendar names it wherever work runs into it."""
+    import json
+    from datetime import date
+    print("\nExtending the calendar to next year")
+    scripts = os.path.join(root, "TSP", "TSP.1 WBS Register", "wbs-manager", "scripts")
+    wbs = os.path.join(scripts, "wbs.py")
+    work = os.path.join(scratch, "extend")
+    year = date.today().year
+    load = lambda f: json.load(io.open(f, encoding="utf-8"))
+    regs, convs = [], []
+    for name in ("Alpha", "Beta"):
+        plan = os.path.join(work, name, "Planning")
+        os.makedirs(plan)
+        conv, reg = os.path.join(plan, "agile-conventions.json"), os.path.join(plan, "WBS %s.json" % name)
+        run([wbs, "sprints", "seed", conv, "--scope", name, "--year", str(year), "--anchor", "2026-07-19"], work)
+        run([os.path.join(scripts, "create_wbs.py"), reg, name], work)
+        run([wbs, "sprints", "import", reg, "--from", conv], work)
+        regs.append(reg)
+        convs.append(conv)
+    flat = os.path.join(work, "Gamma", "WBS Gamma.json")
+    os.makedirs(os.path.dirname(flat))
+    run([os.path.join(scripts, "create_wbs.py"), flat, "Gamma"], work)
+    before = len(load(convs[0])["sprints"])
+
+    ok, out = run_raw([wbs, "sprints", "extend", "--year", str(year + 1), "--dry-run"], work)
+    check("extend: a dry run names each file and writes nothing",
+          ok and out.count("sprint(s), S") == 2 and len(load(convs[0])["sprints"]) == before, out[-400:])
+    ok, out = run_raw([wbs, "sprints", "extend", "--year", str(year + 1), "--root", work], scratch)
+    lens = [len(load(f)["sprints"]) for f in convs + regs]
+    check("extend: each register gets the year from its nearest conventions file",
+          ok and len(set(lens)) == 1 and lens[0] > before and "2 register(s) extended" in out, (lens, out[-400:]))
+    check("extend: a register with no calendar is left alone", not load(flat).get("sprints"), out[-300:])
+    ok, out = run_raw([wbs, "sprints", "extend", "--year", str(year + 1)], work)
+    check("extend: a second run adds nothing", ok and "0 register(s) extended" in out, out[-300:])
+    ok, out = run_raw([wbs, "sprints", "extend", "--year", str(year + 3)], work)
+    check("extend: a year that would leave a gap is refused", not ok and "Extend %d first" % (year + 2) in out, out[-300:])
+
+    ended = os.path.join(scratch, "extend-ended", "WBS Ended.json")
+    os.makedirs(os.path.dirname(ended))
+    conv = os.path.join(os.path.dirname(ended), "agile-conventions.json")
+    run([wbs, "sprints", "seed", conv, "--scope", "Ended", "--year", str(year - 1), "--anchor", "2026-07-19"], scratch)
+    data = load(conv)
+    if data["sprints"][-1]["Ends"] >= date.today().isoformat():     # its last sprint still running
+        data["sprints"] = data["sprints"][:-1]
+        io.open(conv, "w", encoding="utf-8").write(json.dumps(data))
+    last = data["sprints"][-1]["Sprint"]
+    run([os.path.join(scripts, "create_wbs.py"), ended, "Ended"], scratch)
+    run([wbs, "sprints", "import", ended, "--from", conv], scratch)
+    run([wbs, "add", ended, "Held at the end", "--sprint-planned", last], scratch)
+    run([wbs, "add", ended, "Uncommitted"], scratch)
+    ok, out = run_raw([wbs, "closeout", ended, "--id", "1", "--sprint", last, "--outcome", "carry",
+                       "--reason", "smoke"], scratch)
+    check("extend: a carry past the calendar's end names the command",
+          not ok and "calendar ends on" in out and "sprints extend" in out, out[-300:])
+    ok, out = run_raw([wbs, "set", ended, "--id", "2", "--sprint-planned", "S%02d.Q1.1" % ((year + 1) % 100)], scratch)
+    check("extend: a commit past the calendar's end names the command", not ok and "sprints extend" in out, out[-300:])
+    ok, out = run_raw([wbs, "set", ended, "--id", "2", "--status", "Implementing"], scratch)
+    check("extend: work started after the calendar ran out is noted, not refused",
+          ok and "not checked" in out and "sprints extend" in out, out[-300:])
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -3837,6 +3900,7 @@ def main():
         test_stakeholder_register(root, scratch)
         test_comms_archive(root, scratch)
         test_categories_and_calendar(root, scratch)
+        test_calendar_extend(root, scratch)
         test_project_definition(root, scratch)
         test_status_board(root, scratch)
         test_onboarding(root, scratch)

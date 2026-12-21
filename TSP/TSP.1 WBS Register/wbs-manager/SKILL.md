@@ -642,6 +642,14 @@ python <skill-path>/scripts/wbs.py sprints import "<register>" --from "<conventi
 
 Prints a diff rather than overwriting silently, and **refuses to drop a sprint that items still reference** unless forced. The register keeps its own copy so it stays self-contained — no register reads another file at runtime — which is the same relationship the dashboard has with the register: generated, explicit, detectably stale.
 
+### Extend every calendar to next year
+
+```bash
+python <skill-path>/scripts/wbs.py sprints extend --year 2028 [--root <folder>] [--dry-run]
+```
+
+A calendar holds the years it was seeded for, and when it runs out the close-out cannot carry and planning cannot commit. `extend` adds the year's sprints to every agile-conventions file under the folder (the current one, or `--root`), continuing each file's own cadence, then imports them into every register there that runs in sprints, each from the conventions file nearest it. It only adds: a sprint already in a calendar is never changed, a second run adds nothing, a year that would leave a gap after the calendar's end is refused, and a register with no calendar is not run agile and is left alone. Run it when a refusal names it: a carry, commit or landing past the calendar's end says the last day and this command, and work started once the calendar has run out goes ahead with a note that it was not checked against a sprint.
+
 ## Sprint metrics
 
 ```bash
