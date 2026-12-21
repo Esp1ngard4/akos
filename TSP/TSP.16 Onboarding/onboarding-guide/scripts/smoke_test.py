@@ -53,12 +53,22 @@ def main():
         os.makedirs(wdir)
         wbs_scripts = os.path.join(O.optional_sibling("wbs-manager"), "scripts")
         reg, conv = os.path.join(wdir, "WBS Demo.json"), os.path.join(tmp, "conventions.json")
+        # Today's sprint can belong to last calendar year in early January: the calendar spans three.
         year = date.today().year
-        for args in ([os.path.join(wbs_scripts, "create_wbs.py"), reg, "Demo"],
-                     [os.path.join(wbs_scripts, "wbs.py"), "sprints", "seed", conv, "--scope", "Demo", "--year", str(year), "--anchor", "%d-07-19" % year],
-                     [os.path.join(wbs_scripts, "wbs.py"), "sprints", "import", reg, "--from", conv]):
+        seeds = [os.path.join(tmp, "conventions-%d.json" % y) for y in (year - 1, year, year + 1)]
+        cmds = [[os.path.join(wbs_scripts, "create_wbs.py"), reg, "Demo"]]
+        cmds += [[os.path.join(wbs_scripts, "wbs.py"), "sprints", "seed", f, "--scope", "Demo", "--year", str(y), "--anchor", "2026-07-19"]
+                 for f, y in zip(seeds, (year - 1, year, year + 1))]
+        for args in cmds:
             good, out = run(*args)
             ok(good, "setup: %s" % os.path.basename(args[0]), out)
+        cal = json.load(io.open(seeds[0], encoding="utf-8"))
+        for f in seeds[1:]:
+            cal["sprints"] += json.load(io.open(f, encoding="utf-8"))["sprints"]
+        with io.open(conv, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps(cal))
+        good, out = run(os.path.join(wbs_scripts, "wbs.py"), "sprints", "import", reg, "--from", conv)
+        ok(good, "setup: import the calendar", out)
         data = json.load(io.open(reg, encoding="utf-8"))
         today = date.today().isoformat()
         sprint = next(s["Sprint"] for s in data["sprints"] if s["Starts"] <= today <= s["Ends"])

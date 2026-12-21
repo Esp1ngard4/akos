@@ -126,11 +126,23 @@ def main():
         reg = os.path.join(tmp, "10. WBS", "WBS Demo.json")
         os.makedirs(os.path.dirname(reg))
         conv = os.path.join(tmp, "conventions.json")
-        for cmd in ([os.path.join(B.WBS_SCRIPTS, "create_wbs.py"), reg, "Demo"],
-                    [WBS, "sprints", "seed", conv, "--scope", "Demo", "--year", str(date.today().year), "--anchor", "2026-07-19"],
-                    [WBS, "sprints", "import", reg, "--from", conv]):
+        # The board needs today's sprint and the next one, and at the turn of the year
+        # either can belong to another calendar year: the calendar spans three.
+        year = date.today().year
+        seeds = [os.path.join(tmp, "conventions-%d.json" % y) for y in (year - 1, year, year + 1)]
+        cmds = [[os.path.join(B.WBS_SCRIPTS, "create_wbs.py"), reg, "Demo"]]
+        cmds += [[WBS, "sprints", "seed", f, "--scope", "Demo", "--year", str(y), "--anchor", "2026-07-19"]
+                 for f, y in zip(seeds, (year - 1, year, year + 1))]
+        for cmd in cmds:
             good, out = run(*cmd)
             ok(good, "setup: %s" % os.path.basename(cmd[0]), out)
+        cal = json.load(open(seeds[0], encoding="utf-8"))
+        for f in seeds[1:]:
+            cal["sprints"] += json.load(open(f, encoding="utf-8"))["sprints"]
+        with open(conv, "w", encoding="utf-8") as fh:
+            json.dump(cal, fh)
+        good, out = run(WBS, "sprints", "import", reg, "--from", conv)
+        ok(good, "setup: import the calendar", out)
         data = B.R.load(reg)
         sprint = B.W.current_sprint(data)
         ok(bool(sprint), "a sprint in the calendar holds today", data.get("sprints", [])[:2])
