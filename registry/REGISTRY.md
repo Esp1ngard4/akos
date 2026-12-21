@@ -38,6 +38,7 @@ python install.py add <skill> --into <your-project>
 | TSP.16 | **Onboarding** | In Progress | `onboarding-guide` | [TD.16](../TSP/TSP.16%20Onboarding/TD.16%20-%20Onboarding.md) |
 | TSP.17 | **Work Management** | In Progress | `work-manager` | [TD.17](../TSP/TSP.17%20Work%20Management/TD.17%20-%20Work%20Management.md) |
 | TSP.18 | **Change Requests** | In Progress | `change-request` | [TD.18](../TSP/TSP.18%20Change%20Requests/TD.18%20-%20Change%20Requests.md) |
+| TSP.19 | **Project Portfolio** | In Progress | `project-portfolio-manager` | [TD.19](../TSP/TSP.19%20Project%20Portfolio/TD.19%20-%20Project%20Portfolio.md) |
 
 ## What each is for
 
@@ -77,6 +78,8 @@ python install.py add <skill> --into <your-project>
 
 **TSP.18 Change Requests** — The team's channel for asking that the registers change: anyone drafts a request with what it affects by WBS or RAID ID; the product manager processes the open ones at the weekly review, each becoming a RAID entry or a WBS change, or declined with a reason, and closes it with its outcome.
 
+**TSP.19 Project Portfolio** — The projects a team or a department runs, in one register, and the portfolios that plan several of them together: each member planned here, planning itself or watched. The agent keeps the register, checks it against the folders, and gives the sprint, WBS and reporting tools a portfolio's registers to read, saying how many it read.
+
 ## Status meanings
 
 | Status | Meaning |
@@ -88,4 +91,4 @@ python install.py add <skill> --into <your-project>
 
 ---
 
-Generated from `registry/TSP Register.json` on 2026-12-13.
+Generated from `registry/TSP Register.json` on 2026-12-21.

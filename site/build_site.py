@@ -270,7 +270,7 @@ def markdown(text, fix):
 
 # ─── The pages ───────────────────────────────────────────────────────────────
 
-GROUPS = [("Running the project", ["TSP.14", "TSP.1", "TSP.8", "TSP.15", "TSP.17", "TSP.18", "TSP.11", "TSP.10", "TSP.2", "TSP.13", "TSP.12", "TSP.16"]),
+GROUPS = [("Running the project", ["TSP.14", "TSP.1", "TSP.8", "TSP.15", "TSP.17", "TSP.18", "TSP.11", "TSP.10", "TSP.2", "TSP.13", "TSP.12", "TSP.16", "TSP.19"]),
           ("Your own day", ["TSP.9", "TSP.7", "TSP.6"]),
           ("Keeping the system", ["TSP.3", "TSP.5", "TSP.4"])]
 
@@ -333,14 +333,14 @@ def page(title, sub, body, depth, here):
     return out.replace("Generated from the project's own files on", "Generated from the AKOS repository on")
 
 
-def front(title, intro, areas, people):
+def front(title, intro, areas, people, count):
     hero = ('<div class="hero"><div><span class="kicker">AKOS · Agentic Knowledge Operating System</span><h1>%s</h1>%s'
             '<div class="thesis"><span><i class="tg"></i>Agents do the work they can</span><span><i class="tp"></i>People decide</span>'
             '<span><i class="ta"></i>Everything on record</span></div></div></div>'
             % (e(title).replace("AI", "<em>AI</em>", 1), "".join('<p class="lede">%s</p>' % e(p) for p in intro)))
     doors = ('<div class="doors"><a class="door" href="atlas/"><span class="k">See it <span>5 min</span></span><b>Atlas, a made-up project run on AKOS: its team guide</b></a>'
              '<a class="door" href="first-hour.html"><span class="k">Try it <span>1 hour</span></span><b>Your first hour: what you say, and what the agent does</b></a>'
-             '<a class="door" href="tools/index.html"><span class="k">The tools <span>16</span></span><b>Every tool, by what the agent does with it</b></a></div>')
+             '<a class="door" href="tools/index.html"><span class="k">The tools <span>%d</span></span><b>Every tool, by what the agent does with it</b></a></div>' % count)
     out = [G.section("welcome", "AKOS", "Start", hero + doors)]
     cards = "".join('<div class="card" data-search="%s"><h3>%s</h3><p>%s</p></div>' % (e(t), e(t), e(b)) for t, b in areas)
     out.append(G.section("agent", "What the agent does", "What", '<div class="grid two">%s</div>' % cards, "On the team", "What the agent does",
@@ -427,7 +427,7 @@ def build():
     """{path under docs/: text} for the whole site."""
     title, intro, areas, people, tools = readme()
     pages = {t["id"]: slug(t["name"]) + ".html" for t in tools}
-    site = {"index.html": front(title, intro, areas, people), "tools/index.html": tools_index(tools, pages), "first-hour.html": first_hour()}
+    site = {"index.html": front(title, intro, areas, people, len(tools)), "tools/index.html": tools_index(tools, pages), "first-hour.html": first_hour()}
     for t in tools:
         site["tools/" + pages[t["id"]]] = tool_page(t, pages)
     tmp = tempfile.mkdtemp(prefix="atlas-")

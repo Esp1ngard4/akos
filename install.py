@@ -639,9 +639,9 @@ def next_monday(today=None):
     return today + dt.timedelta(days=(7 - today.weekday()) % 7 or 7)
 
 
-def run_skill(skills, skill, script, args, cwd):
+def run_skill(skills, skill, script, args, cwd, env_extra=None):
     path = os.path.join(skills, skill, "scripts", script)
-    env = dict(os.environ, PYTHONIOENCODING="utf-8")
+    env = dict(os.environ, PYTHONIOENCODING="utf-8", **(env_extra or {}))
     p = subprocess.run([sys.executable, path] + args, cwd=cwd, capture_output=True, text=True,
                        encoding="utf-8", env=env)
     if p.returncode != 0:
@@ -874,11 +874,17 @@ def cmd_init(args):
                   year=str(first.year), days=str(args.sprint_days))
     if "WBS" in found:
         values["calendar"] = join["calendar"] if join else os.path.join(found["WBS"], "Agile Conventions %s.json" % args.name)
+    # Joined before the steps, so the guide they write names the portfolio; the
+    # steps find its Project Register however far from the project it sits.
+    if join:
+        ref = join_portfolio(join, project, args.name)
+        print("  joined %s as %s, planned here from %s, on its sprint calendar" % (join["label"], ref, join["since"]))
+    env_extra = {"AKOS_PROJECT_REGISTER": join["register"]} if join else None
     for step in pack["steps"]:
         if join and len(step) > 4 and step[4] == "own calendar":
             continue
         skill, script, argv = step[:3]
-        run_skill(skills(skill), skill, script, [a.format(**values) for a in argv], project)
+        run_skill(skills(skill), skill, script, [a.format(**values) for a in argv], project, env_extra)
         print("  %s: %s" % (skill, step[3] if len(step) > 3 else script))
 
     for filename, name, about in pack.get("documents", []):
@@ -909,9 +915,6 @@ def cmd_init(args):
             json.dump({"folders": folders, "settings": {}}, fh, indent=2)
             fh.write("\n")
 
-    if join:
-        ref = join_portfolio(join, project, args.name)
-        print("  joined %s as %s, planned here from %s, on its sprint calendar" % (join["label"], ref, join["since"]))
     print("\n%s is set up: %d tools, %d skills in %s%s, %s%s."
           % (args.name, count, len(pack["skills"]), os.path.basename(planning),
              " and %d at the root, for the team" % len(team) if team else "",

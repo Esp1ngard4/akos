@@ -73,6 +73,7 @@ The register is the data; judgment stays with the people. An agent keeps the reg
 | TSP.8 Sprint Ceremonies | A portfolio's calendar and records are the ceremonies'. `sprint_record.py` writes format 2 records for a portfolio, plans a member that plans itself (`plan-member`), ranks every member (`rank`) and holds a write (`hold`) |
 | TSP.10 Reporting | The sprint update takes `--portfolio`; a project's status report reads its share of the sprint |
 | TSP.5 Artifact Register | Records where a project's documents live, inside the folder this register points at |
+| TSP.16 Onboarding | A project's guide names the portfolios it belongs to and its mark in each, and points to the portfolio's sprint records when the portfolio plans it |
 
 **The task tool** (Planner, Jira, Azure DevOps, a board) is recorded, not checked: `Task Project` names a project's task project, and nothing reads the task tool. **Where it plugs in:** the audit (`derive.py`) and *Close a project*, where a team that wants open tasks listed before archiving edits the skill to read its tool through a connector.
 
@@ -96,4 +97,4 @@ The register is the data; judgment stays with the people. An agent keeps the reg
 
 | Version | Date | Changes |
 |---|---|---|
-| v1.0 | 2026-12-21 | The Project Register and its portfolios come to AKOS: the register, `portfolio.py` and the dashboard; `--portfolio` across the WBS, sprint and reporting tools; format 2 sprint records, `plan-member`, `rank` and `hold`; reading and writing through each project's own tools; the portfolio pack and a project joining it at install. |
+| v1.0 | 2026-12-21 | The Project Register and its portfolios come to AKOS: the register, `portfolio.py` and the dashboard; `--portfolio` across the WBS, sprint and reporting tools; format 2 sprint records, `plan-member`, `rank` and `hold`; reading and writing through each project's own tools; the portfolio pack and a project joining it at install; the onboarding guide naming a project's portfolios. |

@@ -1,13 +1,13 @@
 # -*- coding: utf-8 -*-
 """The project's onboarding guide, in two editions (TSP.16 Onboarding).
 
-    python onboard.py guide <project folder> [--records <sprint records>] [--as-of YYYY-MM-DD]
+    python onboard.py guide <project folder> [--records <sprint records>] [--register <Project Register>] [--as-of YYYY-MM-DD]
     python onboard.py show  <project folder>          # the record it would write, as JSON
 
 Gathers a record from the project's own files - its brief, its registers (found
 by meta.kind), the tools installed (each tool's tool.lock.json), the artifact register's
-folder descriptions, the stakeholder register and the sprint calendar - and
-renders the team guide and the executive overview from it, into the project's
+folder descriptions, the stakeholder register, the sprint calendar and the
+portfolios the Project Register lists the project in - and renders the team guide and the executive overview from it, into the project's
 onboarding folder. Generated, never written: regenerating is how the guide
 stays true. A tool not installed is a section left out or said plainly, never a
 failure.
@@ -17,10 +17,12 @@ sprint's pattern, never the running sprint, its goals or this sprint's board.
 The guide says where the current state is instead.
 
 Standard library only. Reads, where installed beside it: project-definition-
-manager (the brief), status-board-manager (how its boards are named).
+manager (the brief), status-board-manager (how its boards are named), and the
+project-portfolio-manager installed with the Project Register (its portfolios).
 """
 import argparse
 import glob
+import importlib.util
 import io
 import json
 import os
@@ -39,6 +41,8 @@ EXECUTION_DIR = re.compile(r"^(\d+[.\s]\s*)?Execution$")
 GUIDE = "Guide"
 SPRINT_FILE = re.compile(r"^S\d{2}\.Q\d\.\d+\.md$")
 SKIP = ("PreviousV", "Archive", "AuxMat")
+REGISTER_ENV = "AKOS_PROJECT_REGISTER"
+TOOL_SKIP = SKIP + (".git", "Sprints", "Reports", "Onboarding", "node_modules", "__pycache__")
 
 
 def optional_sibling(skill):
@@ -184,6 +188,78 @@ def installed(folder):
     return sorted(n for n in os.listdir(skills) if os.path.isfile(os.path.join(skills, n, "SKILL.md")))
 
 
+def project_register(project, register=None):
+    """The Project Register that may list this project, found the way every
+    portfolio command finds it (TSP.19): the one named, else AKOS_PROJECT_REGISTER,
+    else the nearest at or above the project, in each folder or the folders just
+    below it. None when there is none."""
+    named = register or os.environ.get(REGISTER_ENV)
+    if named:
+        return os.path.abspath(named) if os.path.isfile(named) else None
+    here = project_top(project)
+    while True:
+        try:
+            names = sorted(os.listdir(here))
+        except OSError:
+            names = []
+        spots = [here] + [os.path.join(here, n) for n in names
+                          if not n.startswith(".") and n not in SKIP and os.path.isdir(os.path.join(here, n))]
+        for spot in spots:
+            try:
+                files = sorted(os.listdir(spot))
+            except OSError:
+                continue
+            for f in files:
+                path = os.path.join(spot, f)
+                if f.lower().endswith(".json") and "project register" in f.lower() and \
+                        ((load_json(path) or {}).get("meta") or {}).get("kind") == "project-register":
+                    return path
+        parent = os.path.dirname(here)
+        if parent == here:
+            return None
+        here = parent
+
+
+def portfolio_reader(register):
+    """portfolio.py from the tools installed with the register, since a register
+    is read through its own tools; else the one installed beside this skill."""
+    for root, dirs, files in os.walk(os.path.dirname(register)):
+        dirs[:] = sorted(d for d in dirs if d not in TOOL_SKIP)    # skills sit in .agents/ too
+        if "portfolio.py" in files and "prj.py" in files:
+            spec = importlib.util.spec_from_file_location("onboard_portfolio", os.path.join(root, "portfolio.py"))
+            mod = importlib.util.module_from_spec(spec)
+            try:
+                spec.loader.exec_module(mod)
+                return mod
+            except (ImportError, SystemExit):
+                break
+    return module("project-portfolio-manager", "portfolio")
+
+
+def portfolios(project, as_of, register=None):
+    """The portfolios the Project Register lists the project in, as of the
+    guide's date: each one's name, the project's mark in it and the portfolio's
+    sprint records. [] when there is no register, or it lists no such project."""
+    reg = project_register(project, register)
+    PF = portfolio_reader(reg) if reg else None
+    if not PF:
+        return []
+    try:
+        data, reg = PF.load(reg)
+    except SystemExit:
+        return []
+    hit = PF.project_of(os.path.join(project_top(project), GUIDE), reg)
+    if not hit:
+        return []
+    out = []
+    for pf in data.get(PF.COLLECTION) or []:
+        entry = PF.in_force(pf, PF.current_sprint(pf, reg, as_of.isoformat())).get(hit[0])
+        if entry:
+            out.append({"name": pf.get("Name"), "label": PF.label(pf), "mark": entry.get("Mark"),
+                        "records": PF.rel_path(reg, pf.get("Records")), "project": hit[0]})
+    return out
+
+
 def rows(data, coll):
     return [r for r in (data or {}).get(coll, []) if isinstance(r, dict)]
 
@@ -210,14 +286,24 @@ def md_sections(text):
 
 # ─── The record ──────────────────────────────────────────────────────────────
 
-def gather(project, as_of, records=None):
+def gather(project, as_of, records=None, register=None):
     found = kinds(project)
     skills = installed(project)
-    rel = lambda p: os.path.relpath(p, project).replace(os.sep, "/") if p else None
+
+    def rel(p):
+        if not p:
+            return None
+        try:
+            return os.path.relpath(p, project).replace(os.sep, "/")
+        except ValueError:                              # another drive
+            return p.replace(os.sep, "/")
     wbs_path = (found.get("wbs-register") or [None])[0]
     wbs = load_json(wbs_path) if wbs_path else None
     scope = ((wbs or {}).get("meta") or {}).get("scope") or os.path.basename(os.path.abspath(project))
-    records = records or find_records(project)
+    # A project a portfolio plans keeps no records of its own: they are the portfolio's.
+    pfs = portfolios(project, as_of, register)
+    planned = next((p for p in pfs if p["mark"] == "planned here" and p["records"]), None)
+    records = records or find_records(project) or (planned["records"] if planned else None)
 
     # The sprint's pattern, never the running sprint: its length and the
     # weekday it starts on, from the sprint running on as_of, else the latest.
@@ -313,6 +399,7 @@ def gather(project, as_of, records=None):
                                            "weekly": "weekly-review-facilitator" in skills, "daily": "daily-loop-facilitator" in skills},
             "tools": tools, "folders": folders, "folders_from": "artifact-register" if art else None,
             "people": people, "comms": comms, "registers": registers, "execution": execution(project, wbs_path, wbs),
+            "portfolios": [dict(p, records=rel(p["records"])) for p in pfs],
             "sizes": work_sizes(project),
             "now": [n for n, have in (("this sprint's board", board_where), ("the sprint record", records),
                                       ("the latest status report", "reporting" in skills)) if have]}
@@ -338,13 +425,15 @@ def cmd_guide(args):
     if not os.path.isdir(project):
         sys.exit("No folder at %s" % project)
     as_of = date.fromisoformat(args.as_of) if args.as_of else date.today()
-    rec = gather(project, as_of, args.records)
+    rec = gather(project, as_of, args.records, args.register)
     base = write(project, rec)
     print("Guide for %s (as of %s)" % (rec["scope"], rec["as_of"]))
     print("  brief: %s · sprints: %s · status: %s · %d tool(s) · people: %s"
           % ("yes" if rec["brief"] else "none yet", "%d days from a %s" % (rec["cadence"]["days"], rec["cadence"]["starts"]) if rec["cadence"] else "no calendar",
              "the team board" if rec["status_tool"] == "board" else "through the agent", len(rec["tools"]),
              "%d group(s)" % len(rec["people"].get("groups", [])) if rec["people"] else "no register"))
+    for p in rec["portfolios"]:
+        print("  portfolio: %s, %s" % (p["label"], p["mark"]))
     print("  Team:      %s.html\n  Executive: %s (executive).html" % (base, base))
     return 0
 
@@ -352,7 +441,7 @@ def cmd_guide(args):
 def cmd_show(args):
     project = os.path.abspath(args.project)
     as_of = date.fromisoformat(args.as_of) if args.as_of else date.today()
-    print(json.dumps(gather(project, as_of, args.records), ensure_ascii=False, indent=1))
+    print(json.dumps(gather(project, as_of, args.records, args.register), ensure_ascii=False, indent=1))
     return 0
 
 
@@ -366,6 +455,7 @@ def main(argv=None):
         s = sub.add_parser(name, help=hlp)
         s.add_argument("project", help="the folder holding the project's brief and registers")
         s.add_argument("--records", help="the sprint records folder, when it is not found under the project")
+        s.add_argument("--register", help="the Project Register; default: %s, else the nearest at or above the project" % REGISTER_ENV)
         s.add_argument("--as-of", metavar="YYYY-MM-DD")
         s.set_defaults(fn=fn)
     args = ap.parse_args(argv)

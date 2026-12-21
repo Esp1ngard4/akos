@@ -450,6 +450,12 @@
       "Description": "TD.13 v1.4: notes written and shown to be read in a list - SKILL.md says how to write one and note hints past 400 characters; each entry a block with date and title, a long one folded, S.n and C.n linked; a communication opens its own detail; note refuses a group; check warns on a contact detail in a note; the panel's changes leave out Note added.",
       "ID": 75,
       "Tool": "TSP.13"
+    },
+    {
+      "Changed On": "2026-12-21",
+      "Description": "Created: the Project Register and its portfolios, and the portfolio pack that installs one (TD.19 v1.0).",
+      "ID": 76,
+      "Tool": "Project Portfolio"
     }
   ],
   "control_activities": [],
@@ -500,8 +506,8 @@
         ]
       }
     },
-    "updated": "2026-12-13T00:48:59",
-    "values_hash": "sha256:9b7885e7a6d53c4230bc31582bdf1172a2c54e3f4ba60812a917450c076ce47f",
+    "updated": "2026-12-21T14:41:29",
+    "values_hash": "sha256:c0e3a78bccc1f6e752b76eddb4cca91214aedbfee629ddb51dc436d118d69f87",
     "version": 1
   },
   "tools": [
@@ -753,6 +759,20 @@
       "Primary Area": "Project management",
       "Relevancy": "Often",
       "Skill": "change-request",
+      "Status": "In Progress",
+      "Type": "Tool"
+    },
+    {
+      "Description": "The projects a team or a department runs, in one register, and the portfolios that plan several of them together: each member planned here, planning itself or watched. The agent keeps the register, checks it against the folders, and gives the sprint, WBS and reporting tools a portfolio's registers to read, saying how many it read.",
+      "Doc Aux": "Yes",
+      "ID": 19,
+      "Last Reviewed": "2026-12-21",
+      "Links": "TSP/TSP.19 Project Portfolio/TD.19 - Project Portfolio.md",
+      "Name": "Project Portfolio",
+      "Notes": "Not yet used by a team: exercised by its smoke tests on scratch registers. Installed with a portfolio by init --pack portfolio; a project joins one at its own install.",
+      "Primary Area": "Project management",
+      "Relevancy": "Often",
+      "Skill": "project-portfolio-manager",
       "Status": "In Progress",
       "Type": "Tool"
     }

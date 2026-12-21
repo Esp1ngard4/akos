@@ -367,6 +367,14 @@ def test_portfolio_pack(root, scratch):
     check("...and its row is in the register, planned here",
           set(rows) == set(projects) and set(members.values()) == {"planned here"}
           and all(not os.path.isabs(r["Folder"]) for r in rows.values()), str(rows))
+    guide = [os.path.join(dp, f) for dp, _, fs in os.walk(projects["Atlas"]) for f in fs if f == "Guide.json"]
+    rec = json.load(io.open(guide[0], encoding="utf-8")) if guide else {}
+    names = [(p.get("label"), p.get("mark")) for p in rec.get("portfolios") or []]
+    records = os.path.normpath(os.path.join(os.path.dirname(guide[0]), "..", (rec.get("portfolios") or [{}])[0].get("records") or "-")) if guide else ""
+    check("the guide written at install names the portfolio, and its records are the portfolio's",
+          names == [("PF.1 Delivery", "planned here")] and os.path.normcase(records) == os.path.normcase(os.path.join(mgmt, data["portfolios"][0]["Records"]))
+          and "Planned with the <b>Delivery</b> portfolio" in io.open(guide[0].replace(".json", ".html"), encoding="utf-8").read(),
+          "%s %s" % (names, records))
 
     # All three marks, from the next sprint, through the portfolio's own copies
     skills = os.path.join(mgmt, ".agents", "skills")
@@ -386,6 +394,12 @@ def test_portfolio_pack(root, scratch):
           out[-800:])
     ok, out = run([pfpy, "check", "Delivery", "--sprint", nxt], mgmt)
     check("...and check passes", ok and " 0 error(s)" in out, out[-800:])
+    onboard = next(os.path.join(dp, f) for dp, _, fs in os.walk(projects["Cedar"]) for f in fs if f == "onboard.py")
+    starts = next(s["Starts"] for s in calendar if s["Sprint"] == nxt)
+    ok, out = run([onboard, "show", projects["Cedar"], "--register", reg, "--as-of", starts], mgmt)
+    pfs = json.loads(out).get("portfolios") if ok else None
+    check("a guide from the next sprint shows the mark then: Cedar watched",
+          pfs and [(p["label"], p["mark"]) for p in pfs] == [("PF.1 Delivery", "watched")], out[-400:])
 
 
 def test_upstream(root, scratch):

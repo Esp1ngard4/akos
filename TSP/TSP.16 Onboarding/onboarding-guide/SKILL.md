@@ -11,7 +11,7 @@ A newcomer to a project run on these tools meets a lot at once: a brief, a backl
 
 ## Requirements
 
-Python 3, standard library only. `<skills>` is the folder this skill is installed in. Reads, where installed beside it: `project-definition-manager` (the brief), `status-board-manager` (how its boards are named). Without any of them, that part of the guide is said plainly or left out.
+Python 3, standard library only. `<skills>` is the folder this skill is installed in. Reads, where installed beside it: `project-definition-manager` (the brief), `status-board-manager` (how its boards are named). Reads the portfolios the project belongs to through the `project-portfolio-manager` installed with the Project Register. Without any of them, that part of the guide is said plainly or left out.
 
 ## Files
 
@@ -39,8 +39,10 @@ Python 3, standard library only. `<skills>` is the folder this skill is installe
 ## Generate
 
 ```
-python <skills>/onboarding-guide/scripts/onboard.py guide "<project folder>" [--records "<sprint records>"]
+python <skills>/onboarding-guide/scripts/onboard.py guide "<project folder>" [--records "<sprint records>"] [--register "<Project Register>"]
 ```
+
+**A project in a portfolio** is named as one under *The rhythm*, with its mark: planned with the portfolio, planning itself, or watched. A project the portfolio plans has its sprint records in the portfolio's records folder, and the guide points there. The Project Register is `--register`, else `AKOS_PROJECT_REGISTER`, else the nearest at or above the project; a project kept in a folder of its own needs one of the first two.
 
 Writes into the project's onboarding folder `Guide.json` (the record), `Guide.html` (the team guide, linking to the other) and `Guide (executive).html`, overwriting the last ones. The onboarding folder is the planning folder's `Onboarding`, numbered or not. Where the project keeps an artifact register, register the folder there first and create it as `<ID>. Onboarding`; otherwise `Onboarding/` is created. `show` prints the record without writing anything, to check what it found.
 

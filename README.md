@@ -130,6 +130,7 @@ and the `TSP` folder together, so everyone who clones gets the same tools. Later
 | TSP.16 | [Onboarding](https://esp1ngard4.github.io/akos/tools/onboarding.html) | Generates the project's guide, and walks a new joiner through their first week | `onboarding-guide` |
 | TSP.17 | [Work Management](https://esp1ngard4.github.io/akos/tools/work-management.html) | Starts a work item from its WBS row, keeps its documents, and says what its size calls for next | `work-manager` |
 | TSP.18 | [Change Requests](https://esp1ngard4.github.io/akos/tools/change-requests.html) | Drafts a team member's request to change the WBS or the RAID, for the product manager to decide | `change-request` |
+| TSP.19 | [Project Portfolio](https://esp1ngard4.github.io/akos/tools/project-portfolio.html) | Keeps the list of projects and the portfolios that plan them together, and hands the sprint tools every member's registers | `project-portfolio-manager` |
 
 Each tool's page says what it is for, what it works with and how to install it; [all of them](https://esp1ngard4.github.io/akos/tools/), and [your first hour](https://esp1ngard4.github.io/akos/first-hour.html) setting up Atlas with them. The list generated from the catalogue's own register is the [registry](registry/REGISTRY.md).
 

@@ -436,6 +436,26 @@ def week_flow(rec):
         '<li class="%s"><div class="dot">%s</div><b>%s</b><span>%s</span></li>' % (k, icon(i), e(t), e(s)) for k, i, t, s in steps)
 
 
+def portfolio_card(rec):
+    """The portfolios the project belongs to, and what each does with it."""
+    pfs = rec.get("portfolios") or []
+    if not pfs:
+        return ""
+    lines = []
+    for p in pfs:
+        name = "<b>%s</b>" % e(p["name"])
+        if p["mark"] == "planned here":
+            lines.append("<p>Planned with the %s portfolio: the project runs on its sprint calendar, and one planning and one close-out cover every project in it. "
+                         "The sprint records are the portfolio's%s.</p>" % (name, ", in <code>%s</code>" % e(p["records"]) if p.get("records") else ""))
+        elif p["mark"] == "plans itself":
+            lines.append("<p>In the %s portfolio, which reads this project's backlog and its sprint records. The project plans its own sprints.</p>" % name)
+        else:
+            lines.append("<p>Watched by the %s portfolio: it reads this project's backlog and commits none of its work.</p>" % name)
+    planned = any(p["mark"] == "planned here" for p in pfs)
+    return ('<div class="card" data-search="portfolio %s"><div class="cardhead"><div class="ico">%s</div><h3>%s</h3></div>%s</div>'
+            % (e(" ".join(p["name"] or "" for p in pfs)), icon("cal"), "Planned with other projects" if planned else "Part of a portfolio", "".join(lines)))
+
+
 # ─── The team guide ──────────────────────────────────────────────────────────
 
 def render_team(rec, exec_name=None):
@@ -519,7 +539,7 @@ def render_team(rec, exec_name=None):
     current = ('<div class="card" data-search="this sprint now current goals"><div class="cardhead"><div class="ico">%s</div><h3>What this sprint is about</h3></div>'
                '<p>This guide changes only when the project’s tools, brief or team do, so it never shows the sprint running now. For that, open %s, or ask your agent: <q>What is this sprint about?</q></p></div>'
                % (icon("cal"), e(", ".join(now[:-1]) + " or " + now[-1] if len(now) > 1 else (now[0] if now else "the backlog"))))
-    out.append(section("rhythm", "The rhythm", "How", '<div class="figure" data-search="rhythm sprint ceremonies">%s</div>%s' % (rhythm_svg(rec), current),
+    out.append(section("rhythm", "The rhythm", "How", '<div class="figure" data-search="rhythm sprint ceremonies">%s</div>%s%s' % (rhythm_svg(rec), current, portfolio_card(rec)),
                        "How · 1 of 3", "%s sprints, the same shape every time" % length(rec).capitalize(), "Who acts at each moment is marked: people in amber, agents in indigo."))
 
     out.append(section("work", "How work gets done", "How", work_loop(rec) + work_tree(rec), "How · 2 of 3",
