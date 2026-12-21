@@ -7,6 +7,7 @@
     python sprint_record.py retro  <records dir> "S26.Q3.6"
     python sprint_record.py status <records dir> [--calendar <file>]
     python sprint_record.py goals  <records dir> [--json]
+    python sprint_record.py goals  --portfolio <name> [--json]     # the portfolio's records folder
 
 One Markdown file per sprint, holding the sprint's whole arc: `plan` creates
 it, `review` records what the sprint delivered, and `retro` appends how the
@@ -30,6 +31,7 @@ removes a class of error: a block written twice, or written to the wrong
 record. Here the file either exists or it does not.
 """
 import argparse
+import glob
 import json
 import os
 import re
@@ -798,6 +800,33 @@ def grooming_line(r, end, as_of):
             "after the close-out." % (r["sprint"], shows, end))
 
 
+def portfolio_module():
+    """project-portfolio-manager's portfolio.py, installed beside this tool."""
+    here = os.path.dirname(os.path.realpath(__file__))
+    skills = os.path.dirname(os.path.dirname(here))
+    found = next((os.path.abspath(p) for p in [os.path.join(skills, "project-portfolio-manager")] + sorted(
+        glob.glob(os.path.join(skills, "..", "*", "project-portfolio-manager"))) if os.path.isdir(p)), None)
+    if not found:
+        sys.exit("--portfolio needs project-portfolio-manager (TSP.19), not installed beside this tool.")
+    scripts = os.path.join(found, "scripts")
+    if scripts not in sys.path:
+        sys.path.append(scripts)
+    import portfolio as PF
+    return PF
+
+
+def portfolio_records(name, register=None, json_out=False):
+    """A portfolio's sprint records folder, from the Project Register. The run
+    opens with the registers the portfolio reaches, as every `--portfolio`
+    command does; to stderr when stdout is JSON."""
+    PF = portfolio_module()
+    pf, _members = PF.for_command(name, None, register, json_out=json_out)
+    records = PF.records_dir(pf, register)
+    if not records:
+        sys.exit("%s names no Records folder." % PF.label(pf))
+    return records
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -817,8 +846,13 @@ def main():
         s.add_argument("records_dir")
         s.add_argument("label", help='the sprint ID planning used, e.g. "S26.Q3.6"')
     s = sub.add_parser("goals", help="read every record's goals back, and check the layout")
-    s.add_argument("records_dir")
+    s.add_argument("records_dir", nargs="?", help="or --portfolio, for its records folder")
     s.add_argument("--json", action="store_true", help="emit JSON for a report to consume")
+    s.add_argument("--portfolio", metavar="NAME",
+                   help="read the portfolio's records folder (project-portfolio-manager)")
+    s.add_argument("--project-register", dest="project_register",
+                   help="the Project Register holding the portfolio (default: AKOS_PROJECT_REGISTER, "
+                        "else the nearest at or above the current folder)")
     s = sub.add_parser("grooming", help="what the latest record's grooming draft shows")
     s.add_argument("records_dir")
     s.add_argument("--calendar", metavar="FILE",
@@ -844,7 +878,12 @@ def main():
     if args.command == "retro":
         return cmd_retro(args.records_dir, args.label)
     if args.command == "goals":
-        return cmd_goals(args.records_dir, args.json)
+        records = args.records_dir
+        if args.portfolio and not records:
+            records = portfolio_records(args.portfolio, args.project_register, args.json)
+        if not records:
+            sys.exit("Pass the records folder, or --portfolio <name>.")
+        return cmd_goals(records, args.json)
     if args.command == "grooming":
         return cmd_grooming(args.records_dir, args.json, load_calendar(args.calendar))
     if args.command == "status":

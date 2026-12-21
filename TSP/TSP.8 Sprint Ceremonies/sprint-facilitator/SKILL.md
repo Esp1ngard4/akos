@@ -143,7 +143,7 @@ On the sprint's last day, before the retro. **It inspects the result**: what the
    python <skill-path>/scripts/sprint_record.py review "<records>" "<sprint ID>"
    ```
 
-   Fill the metrics, *Effort by register* from the per-register split (skip it if there is only one register), the goals, the known gaps and the carryover. Then run `sprint_record.py goals <records>`: it reads the goals back and names anything that breaks the layout.
+   Fill the metrics, *Effort by register* from the per-register split (skip it if there is only one register), the goals, the known gaps and the carryover. Then run `sprint_record.py goals <records>` (or `--portfolio <name>` for the portfolio's records folder): it reads the goals back and names anything that breaks the layout.
 6. **Then the readiness half**: `sprint-planning-precheck`, in the same session. You cannot judge readiness to commit without first knowing what closed.
 6a. **When the precheck finds grooming not done, or under the minimum, groom now**, in this session, after the close-out and before the retro: the close-out has decided what carries over, and planning with nothing refined is not an option. Run it as *Running backlog grooming* says, timeboxed, and write `in the closing session` in the footer's `Groomed` field. Do not ask whether to: say that it runs now. The user can override (moving planning, say); the default stands otherwise.
 7. **The communications due**, where a project keeps a stakeholder register (`stakeholder-manager`; a project without one has only its owner, whom the close-out already reached):

@@ -1318,15 +1318,51 @@ def confirmed_overalls(folder, upto):
     return out
 
 
+def use_portfolio(args, sprint):
+    """With --portfolio: its planned-here members' folders join --project, and
+    its records folder is the one read unless --records names another. Prints
+    how many registers it read, naming any it did not."""
+    if not getattr(args, "portfolio", None):
+        return None
+    found = optional_sibling("project-portfolio-manager")
+    if not found:
+        sys.exit("--portfolio needs project-portfolio-manager (TSP.19), not installed beside this tool.")
+    scripts = os.path.join(found, "scripts")
+    if scripts not in sys.path:
+        sys.path.append(scripts)
+    import portfolio as PF
+    pf, members = PF.for_command(args.portfolio, sprint, args.project_register)
+    folders = list(args.project or [])
+    readable = {os.path.normcase(os.path.realpath(w)) for w in PF.wbs_paths(members)}
+    # A register this reader can't open (a newer format) is left out here.
+    args._unread = {k for k in PF.reads_of(members) if k not in readable}
+    for m in members:
+        for w in m["registers"]["wbs"]:
+            if os.path.normcase(os.path.realpath(w)) not in readable:
+                continue
+            folder = m["prjmgm"] or os.path.dirname(w)
+            if folder not in folders:
+                folders.append(folder)
+    args.project = folders
+    if not args.records:
+        args.records = PF.records_dir(pf, args.project_register)
+    return pf, members
+
+
 def cmd_sprint(args):
     """The sprint update: the last sprint's outcome beside the new sprint's
     commitments. Run on the new sprint's first day, after planning."""
+    use_portfolio(args, args.sprint)
     if not args.project:
-        sys.exit("Pass --project for every project the sprint spans.")
+        sys.exit("Pass --project for every project the sprint spans, or --portfolio.")
+    if not args.records:
+        sys.exit("Pass --records, the sprint records folder, or --portfolio with one.")
     wbss, raid_paths, folders = [], [], []
     for p in args.project:
         regs = discover(os.path.abspath(p))
         for w in regs["wbs"]:
+            if os.path.normcase(os.path.realpath(w)) in getattr(args, "_unread", set()):
+                continue
             wbss.append(Wbs(w))
             folders.append(os.path.abspath(p))
         raid_paths += regs["raid"]
@@ -1347,7 +1383,10 @@ def cmd_sprint(args):
 
     paths = [w.path for w in wbss]
     wbs_py = os.path.join(WBS_SCRIPTS, "wbs.py")
-    m_prev = run_json([wbs_py, "metrics"] + paths + ["--sprint", prev, "--json"])
+    via = (["--portfolio", args.portfolio] + (["--project-register", args.project_register]
+                                                if args.project_register else [])
+           if getattr(args, "portfolio", None) else [])
+    m_prev = run_json([wbs_py, "metrics"] + paths + via + ["--sprint", prev, "--json"])
     m_prev = m_prev.get("total", m_prev)
     goals = run_json([SPRINT_RECORD, "goals", records, "--json"])
     by_sprint = {g["sprint"]: g for g in goals}
@@ -3293,8 +3332,12 @@ def main():
     s.set_defaults(func=cmd_status)
     s = sub.add_parser("sprint", help="sprint update: the last sprint's outcome and this sprint's commitments")
     s.add_argument("--sprint", required=True, help="the sprint being started; run after its planning")
-    s.add_argument("--records", required=True, help="the sprint records folder (sprint-facilitator)")
+    s.add_argument("--records", help="the sprint records folder (sprint-facilitator); default with --portfolio: its own")
     s.add_argument("--project", action="append", help="a folder holding a project's WBS and RAID registers; repeat for each")
+    s.add_argument("--portfolio", metavar="NAME", help="its planned-here members (project-portfolio-manager), "
+                                                       "with --project or instead")
+    s.add_argument("--project-register", help="the Project Register holding the portfolio (default: "
+                                              "AKOS_PROJECT_REGISTER, else the nearest at or above the current folder)")
     s.add_argument("--as-of", metavar="YYYY-MM-DD")
     s.add_argument("--out-dir", help="the Reports folder; the update goes in its Sprint Update subfolder (default: Reports beside the records folder)")
     s.set_defaults(func=cmd_sprint)

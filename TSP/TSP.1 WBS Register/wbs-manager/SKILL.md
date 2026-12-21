@@ -282,10 +282,10 @@ python <skill-path>/scripts/wbs.py set "<register>" --id 58 --status Done --clos
 
 **Where the team keeps a status board** (`status-board-manager`), follow a pull-in, a carried split or a cancellation with its *Update the board*, so the team sees the commitment the same day. Without a board there is no such step; `wbs.py` itself knows nothing of boards.
 
-**The daily check** lists rows pulled into the running sprint that its record does not name yet, across every WBS register under a root folder (found by `meta.kind`, so a register created mid-sprint is included). The record is found as the sprint ceremonies find theirs (`<sprint>.md`, first line `# Sprint `), or named with `--records`. It reads an item as `<scope> <ID> <title>`, `<scope> 3, 4 <title>` for several rows, or the IDs in brackets after the title. The daily loop's evening runs it:
+**The daily check** lists rows pulled into the running sprint that its record does not name yet. Where a Project Register holds portfolios (`project-portfolio-manager`), it reads each portfolio's planned-here members and checks them against that portfolio's records folder, so a project kept in a folder of its own is included; otherwise every WBS register under a root folder (found by `meta.kind`, so a register created mid-sprint is included), with the record found as the sprint ceremonies find theirs (`<sprint>.md`, first line `# Sprint `), or named with `--records`. It reads an item as `<scope> <ID> <title>`, `<scope> 3, 4 <title>` for several rows, or the IDs in brackets after the title. The daily loop's evening runs it:
 
 ```bash
-python <skill-path>/scripts/wbs.py pullins [--root <folder>] [--sprint <ID>] [--records <folder>]
+python <skill-path>/scripts/wbs.py pullins [--portfolio <name>] [--root <folder>] [--sprint <ID>] [--records <folder>]
 ```
 
 
@@ -645,10 +645,10 @@ Prints a diff rather than overwriting silently, and **refuses to drop a sprint t
 ### Extend every calendar to next year
 
 ```bash
-python <skill-path>/scripts/wbs.py sprints extend --year 2028 [--root <folder>] [--dry-run]
+python <skill-path>/scripts/wbs.py sprints extend --year 2028 [--root <folder> | --portfolio <name>] [--dry-run]
 ```
 
-A calendar holds the years it was seeded for, and when it runs out the close-out cannot carry and planning cannot commit. `extend` adds the year's sprints to every agile-conventions file under the folder (the current one, or `--root`), continuing each file's own cadence, then imports them into every register there that runs in sprints, each from the conventions file nearest it. It only adds: a sprint already in a calendar is never changed, a second run adds nothing, a year that would leave a gap after the calendar's end is refused, and a register with no calendar is not run agile and is left alone. Run it when a refusal names it: a carry, commit or landing past the calendar's end says the last day and this command, and work started once the calendar has run out goes ahead with a note that it was not checked against a sprint.
+A calendar holds the years it was seeded for, and when it runs out the close-out cannot carry and planning cannot commit. `extend` adds the year's sprints to every agile-conventions file under the folder (the current one, or `--root`), continuing each file's own cadence, then imports them into every register there that runs in sprints, each from the conventions file nearest it. With `--portfolio`, it extends every register the portfolio plans instead, each from its project's own conventions file, else the portfolio's. It only adds: a sprint already in a calendar is never changed, a second run adds nothing, a year that would leave a gap after the calendar's end is refused, and a register with no calendar is not run agile and is left alone. Run it when a refusal names it: a carry, commit or landing past the calendar's end says the last day and this command, and work started once the calendar has run out goes ahead with a note that it was not checked against a sprint.
 
 ## Sprint metrics
 
@@ -675,11 +675,14 @@ These definitions live in `sprint_populations()`, and the dashboard's Current Sp
 
 Reported: **velocity** (count *and* hours — eight one-hour jobs is not two four-hour ones), **completion rate** by both count and hours, **carryover**, **committed against delivered hours**, and **median cycle time** from `Actual Start` to `Actual End`.
 
-**A sprint spans whatever projects were in play**, so pass every register it touched:
+**A sprint spans whatever projects were in play**, so pass every register it touched, or the portfolio that planned it:
 
 ```bash
 python <skill-path>/scripts/wbs.py metrics "<register A>" "<register B>" --sprint S26.Q3.5
+python <skill-path>/scripts/wbs.py metrics --sprint S26.Q3.5 --portfolio Delivery
 ```
+
+**`--portfolio <name>`** reads the portfolio's planned-here members' registers from the Project Register (`project-portfolio-manager`), as well as any registers passed. It is taken by `metrics`, `people`, `closeouts`, `deliverables`, `check` (each register in turn), `pullins` and `sprints extend`, and **the run opens with how many registers it read** (*read 8 of 8 WBS registers*), naming any member it could not reach and why, and carrying on without it. Prefer it to a hand-passed list: a list that misses a register gives figures that look whole. The Project Register is `--project-register`, else `AKOS_PROJECT_REGISTER`, else the nearest at or above the current folder.
 
 Totals come first, with a per-project split underneath — capacity belongs to the person, not to any one register. Three details make that safe: **item IDs are qualified by scope** (`Atlas#4`), since an ID is unique within a register and not across them; **a combined median is computed from the raw spans**, never by averaging medians; and **registers whose calendars disagree about the sprint are refused**, because the same ID over different dates describes a sprint that never happened. That last check is only possible — and only necessary — because projects share one cadence.
 
@@ -695,6 +698,7 @@ Totals come first, with a per-project split underneath — capacity belongs to t
 
 ```bash
 python <skill-path>/scripts/wbs.py deliverables "<register A>" "<register B>" --by 2026-Oct-24 --sprint S26.Q4.1
+python <skill-path>/scripts/wbs.py deliverables --portfolio Delivery --by 2026-Oct-24 --sprint S26.Q4.1
 ```
 
 Read-only. Per open row with `Key Deliverable = Y`, across every register given: a **baseline already passed**, or passing before `--by`; **nothing scheduling it** (no `Planned End`, `Horizon` or sprint on it or below it); and, with `--sprint`, **nothing committed to that sprint or staged `Next`** on it or below it. It lists findings, not verdicts — commit, rebaseline with a reason, or accept is the planning session's call. Run it the day before planning, while there is still time to act on what it finds.

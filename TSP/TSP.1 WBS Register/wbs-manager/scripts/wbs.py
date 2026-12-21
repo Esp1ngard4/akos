@@ -50,6 +50,7 @@ defined by the sprint ceremonies, kept in the project's agile conventions file, 
 here - the register never invents one.
 """
 import argparse
+import glob
 import json
 import os
 import re
@@ -789,6 +790,63 @@ def stamp_sprint_ended(data, row, edit, log):
 
 
 # --------------------------------------------------------------------------- #
+# A portfolio (project-portfolio-manager, TSP.19) names the projects a command
+# runs on, so nobody has to pass the list by hand and miss one.
+
+def sibling(skill):
+    """A skill installed beside this one, or None."""
+    skills = os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
+    for path in [os.path.join(skills, skill)] + sorted(glob.glob(os.path.join(skills, "..", "*", skill))):
+        if os.path.isdir(path):
+            return os.path.abspath(path)
+    return None
+
+
+def portfolio_module():
+    """project-portfolio-manager's portfolio.py. It imports nothing that shadows
+    this tool's modules."""
+    found = sibling("project-portfolio-manager")
+    if not found:
+        sys.exit("--portfolio needs project-portfolio-manager (TSP.19), not installed beside this tool.")
+    scripts = os.path.join(found, "scripts")
+    if scripts not in sys.path:
+        sys.path.append(scripts)
+    import portfolio
+    return portfolio
+
+
+def with_portfolio(args, paths, sprint=None, json_out=False, own=False):
+    """The registers a command runs on: those passed, plus, with --portfolio,
+    its planned-here members' WBS registers at `sprint`. The portfolio's run
+    opens with how many registers it read and names any it did not. How each
+    is read (its own tool, this reader, or not at all) goes on args._reads;
+    `own` keeps the ones only their own tool can read, for a caller that runs it."""
+    paths = list(paths or [])
+    if not getattr(args, "portfolio", None):
+        return paths
+    PF = portfolio_module()
+    _pf, members = PF.for_command(args.portfolio, sprint, getattr(args, "project_register", None),
+                                  json_out=json_out)
+    args._reads = PF.reads_of(members)
+    out, seen = [], set()
+    for path in paths + PF.wbs_paths(members, own):
+        key = os.path.normcase(os.path.realpath(path))
+        if key not in seen:
+            seen.add(key)
+            out.append(path)
+    return out
+
+
+def portfolio_flags(sub):
+    sub.add_argument("--portfolio", metavar="NAME",
+                     help="run on the portfolio's planned-here members (project-portfolio-manager), "
+                          "as well as any registers given")
+    sub.add_argument("--project-register", dest="project_register", metavar="PATH",
+                     help="the Project Register holding the portfolio (default: AKOS_PROJECT_REGISTER, "
+                          "else the nearest at or above the current folder)")
+
+
+# --------------------------------------------------------------------------- #
 # Confirming a pull-in. Starting or closing work the sprint never committed to
 # is either a pull-in, whose effect on committed work is stated there and then
 # (the sprint ceremonies' rule), or work outside the sprint. The tool asks; it
@@ -1478,7 +1536,9 @@ def cmd_closeouts(args):
     if bool(args.sprint) == bool(args.target):
         sys.exit("One of --sprint (what a close-out decided) or --target (what "
                  "planning looks at again).")
-    paths = args.registers or wbs_registers(os.path.abspath(args.root or os.getcwd()))
+    paths = (with_portfolio(args, args.registers, args.sprint or args.target, args.json)
+             if getattr(args, "portfolio", None)
+             else args.registers or wbs_registers(os.path.abspath(args.root or os.getcwd())))
     found = []
     for path in paths:
         data = R.load(path)
@@ -2529,6 +2589,16 @@ def cmd_journey(args):
 
 
 def cmd_check(args):
+    if getattr(args, "portfolio", None):
+        paths = with_portfolio(args, [args.register] if args.register else [])
+        worst = 0
+        for path in paths:
+            print("%s" % path)
+            worst = max(worst, cmd_check(argparse.Namespace(register=path, portfolio=None)))
+            print("")
+        return worst
+    if not args.register:
+        sys.exit("Pass the register, or --portfolio <name>.")
     data = R.load(args.register)
     items = R.rows(data, ITEMS)
     known_sprints = {s.get("Sprint") for s in data.get(SPRINTS) or []}
@@ -3413,6 +3483,9 @@ def parse_capacity(values):
 
 
 def cmd_people(args):
+    args.register = with_portfolio(args, args.register, args.sprint, args.json)
+    if not args.register:
+        sys.exit("Pass the registers, or --portfolio <name>.")
     datas = [R.load(p) for p in args.register]
     if args.backlog:
         b = backlog_by_role(datas)
@@ -3502,6 +3575,9 @@ def cmd_metrics(args):
     rather than to any one register - so the totals are what a close-out
     actually needs, with the per-project split kept visible underneath.
     """
+    args.register = with_portfolio(args, args.register, args.sprint, args.json)
+    if not args.register:
+        sys.exit("Pass the registers, or --portfolio <name>.")
     parts, windows = [], {}
     for path in args.register:
         data = R.load(path)
@@ -3693,6 +3769,9 @@ def cmd_deliverables(args):
     if args.by and not by:
         sys.exit("--by %r is not a readable date (%s)" % (args.by, D.FORMS))
     horizon_end = by["end"] if by else today
+    args.registers = with_portfolio(args, args.registers, args.sprint)
+    if not args.registers:
+        sys.exit("Pass the registers, or --portfolio <name>.")
 
     total = flagged = 0
     for path in args.registers:
@@ -4014,7 +4093,10 @@ def cmd_sprints_extend(args):
     them into every register there that runs in sprints: each from the
     conventions file nearest it. Adds only; a sprint already in a calendar is
     never changed, and a register with no calendar is not run agile and is left
-    alone."""
+    alone. With --portfolio: every register the portfolio plans, each from its
+    project's own conventions file, else the portfolio's."""
+    if getattr(args, "portfolio", None):
+        return extend_portfolio(args)
     root = args.root or os.getcwd()
     convs = conventions_files(root)
     if not convs:
@@ -4048,6 +4130,52 @@ def cmd_sprints_extend(args):
                 print("  %s: calendar already holds them" % label)
                 continue
             print("  %s: + %d sprint(s)" % (label, len(new)))
+            if args.dry_run:
+                continue
+            data[SPRINTS] = sorted((data.get(SPRINTS) or []) + [dict(r) for r in new],
+                                   key=lambda r: r.get("Starts") or "")
+            R.save(reg, data)
+            written += 1
+            for vname, _reason in R.stale_views(reg):
+                print("    note: %s is now stale - rerun refresh_wbs.py" % vname)
+    print("\n  dry run - nothing written." if args.dry_run else "\n  %d register(s) extended." % written)
+    return 0
+
+
+def extend_portfolio(args):
+    PF = portfolio_module()
+    _data, prj_path = PF.load(args.project_register)
+    pf, members = PF.for_command(args.portfolio, None, args.project_register)
+    shared = PF.rel_path(prj_path, pf.get("Conventions"))
+    plan = {}                                   # conventions path -> [registers]
+    for m in members:
+        regs = PF.wbs_paths([m])
+        if not regs:
+            continue
+        own = conventions_files(m["prjmgm"]) if m.get("prjmgm") else []
+        source = own[0] if own else shared
+        if not source or not os.path.isfile(source):
+            print("  %s: no conventions file of its own and none on the portfolio - skipped." % m.get("name"))
+            continue
+        plan.setdefault(os.path.normpath(source), []).extend(regs)
+    written = 0
+    for source in sorted(plan):
+        conv, added = extend_conventions(source, args.year)
+        if added:
+            print("%s: + %d sprint(s), %s -> %s" % (source, len(added), added[0]["Sprint"], added[-1]["Sprint"]))
+        else:
+            print("%s: holds %d already" % (source, args.year))
+        if added and not args.dry_run:
+            R.save(source, conv)
+        incoming = {r["Sprint"]: r for r in conv["sprints"]}
+        for reg in plan[source]:
+            data = R.load(reg)
+            have = {r.get("Sprint") for r in data.get(SPRINTS) or []}
+            new = [incoming[k] for k in sorted(incoming, key=lambda k: incoming[k]["Starts"]) if k not in have]
+            if not new:
+                print("  %s: calendar already holds them" % reg)
+                continue
+            print("  %s: + %d sprint(s)" % (reg, len(new)))
             if args.dry_run:
                 continue
             data[SPRINTS] = sorted((data.get(SPRINTS) or []) + [dict(r) for r in new],
@@ -4131,13 +4259,54 @@ def record_refs(path, scopes):
     return out
 
 
+def pullin_sets(args, root):
+    """[(regs, record path or None, sprint)]: one per portfolio in the Project
+    Register, its planned-here members' registers and its record; with no
+    portfolios, every register under the root and the record found there."""
+    sets = []
+    PF = None
+    if getattr(args, "portfolio", None) or args.project_register:
+        PF = portfolio_module()
+    elif sibling("project-portfolio-manager"):
+        PF = portfolio_module()
+    reg_path = args.project_register or (PF.default_register(root) if PF else None)
+    if PF and reg_path and os.path.isfile(reg_path):
+        data, path = PF.load(reg_path)
+        names = [args.portfolio] if getattr(args, "portfolio", None) else [
+            pf.get("Name") for pf in data.get(PF.COLLECTION) or []]
+        for name in names:
+            pf = PF.find(data, name)
+            sprint = args.sprint or PF.current_sprint(pf, path)
+            members = PF.members_of(data, path, pf, sprint, (PF.PLANNED,))
+            for line in PF.reach_lines(pf, members, sprint):
+                print(line)
+            records = args.records or PF.rel_path(path, pf.get("Records"))
+            sets.append(([(p, R.load(p)) for p in PF.wbs_paths(members)],
+                         os.path.join(records, sprint + ".md") if records and sprint else None, sprint))
+    elif getattr(args, "portfolio", None):
+        sys.exit("No Project Register found: pass --project-register, set AKOS_PROJECT_REGISTER, "
+                 "or run from a folder at or below the portfolio's.")
+    if not sets:
+        regs = [(p, R.load(p)) for p in wbs_registers(root)]
+        if not regs:
+            print("No WBS register under %s." % root)
+            return []
+        sprint = args.sprint or next((current_sprint(d) for _p, d in regs if current_sprint(d)), None)
+        record = (os.path.join(args.records, sprint + ".md") if args.records and sprint
+                  else find_record(root, sprint) if sprint else None)
+        sets.append((regs, record, sprint))
+    return sets
+
+
 def cmd_pullins(args):
     root = os.path.abspath(args.root or os.getcwd())
-    regs = [(p, R.load(p)) for p in wbs_registers(root)]
-    if not regs:
-        print("No WBS register under %s." % root)
-        return 0
-    sprint = args.sprint or next((current_sprint(d) for _p, d in regs if current_sprint(d)), None)
+    worst = 0
+    for regs, record, sprint in pullin_sets(args, root):
+        worst = max(worst, pullins_in(regs, record, sprint))
+    return worst
+
+
+def pullins_in(regs, record, sprint):
     if not sprint:
         print("No sprint runs today in any register's calendar: nothing to check.")
         today = date.today().isoformat()
@@ -4145,8 +4314,6 @@ def cmd_pullins(args):
         if ended and all(calendar_end(d)[1] and calendar_end(d)[1] < today for d in ended):
             print(calendar_end_hint(max(ended, key=lambda d: calendar_end(d)[1])))
         return 0
-    record = (os.path.join(args.records, sprint + ".md") if args.records
-              else find_record(root, sprint))
     named = record_refs(record, [scope_code(d) for _p, d in regs])
     missing = []
     for path, data in regs:
@@ -4314,6 +4481,7 @@ def main():
     s.add_argument("--target", metavar="ID", help="planning's view: what to look at again")
     s.add_argument("--root", help="the folder whose WBS registers are read (default: the current one)")
     s.add_argument("--json", action="store_true")
+    portfolio_flags(s)
     s.set_defaults(func=cmd_closeouts)
 
     mp = subs.add_parser("milestone", help="add, change, rebaseline, note or drop a milestone")
@@ -4457,7 +4625,8 @@ def main():
     s.set_defaults(func=cmd_journey)
 
     s = subs.add_parser("check", help="validate IDs, parents and vocabularies")
-    s.add_argument("register")
+    s.add_argument("register", nargs="?", help="the register (or --portfolio)")
+    portfolio_flags(s)
     s.set_defaults(func=cmd_check)
 
     s = subs.add_parser("migrate", help="bring a register onto the current schema")
@@ -4477,27 +4646,31 @@ def main():
     s.set_defaults(func=cmd_rebaseline)
 
     s = subs.add_parser("metrics", help="what one sprint delivered against what it took on")
-    s.add_argument("register", nargs="+",
-                   help="one or more; a cross-project sprint takes all of them")
+    s.add_argument("register", nargs="*",
+                   help="one or more; a cross-project sprint takes all of them (or --portfolio)")
     s.add_argument("--sprint", required=True, metavar="ID", help='e.g. "S26.Q3.5"')
     s.add_argument("--json", action="store_true",
                    help="emit the same figures as a structure, for a caller to consume")
+    portfolio_flags(s)
     s.set_defaults(func=cmd_metrics)
 
     s = subs.add_parser("people", help="per person: delivered hours by role, roles played, capacity "
                                        "and leverage for a sprint; or the open work by role")
-    s.add_argument("register", nargs="+", help="one or more; capacity is counted once across them")
+    s.add_argument("register", nargs="*", help="one or more; capacity is counted once across them (or --portfolio)")
     s.add_argument("--sprint", metavar="ID")
     s.add_argument("--backlog", action="store_true", help="the open work's hours by role instead")
     s.add_argument("--capacity", action="append", metavar="NAME=HOURS",
                    help="the sprint's capacity from its record; repeatable or comma-separated")
     s.add_argument("--json", action="store_true")
+    portfolio_flags(s)
     s.set_defaults(func=cmd_people)
 
     s = subs.add_parser("pullins", help="rows pulled into the running sprint that its record does not name yet")
     s.add_argument("--sprint", help="default: the sprint running today")
     s.add_argument("--root", help="the folder whose WBS registers and sprint record are read (default: the current one)")
-    s.add_argument("--records", help="the sprint records folder (default: the record found under --root)")
+    s.add_argument("--records", help="the sprint records folder (default: each portfolio's, else the "
+                                     "record found under --root)")
+    portfolio_flags(s)
     s.set_defaults(func=cmd_pullins)
 
     s = subs.add_parser("refined",
@@ -4514,13 +4687,14 @@ def main():
 
     s = subs.add_parser("deliverables",
                         help="open Key Deliverables: lost baselines, unscheduled, uncovered")
-    s.add_argument("registers", nargs="+")
+    s.add_argument("registers", nargs="*", help="one or more (or --portfolio)")
     s.add_argument("--by", metavar="DATE",
                    help="also flag baselines falling before this date - usually the "
                         "end of the sprint being planned (%s)" % D.FORMS)
     s.add_argument("--sprint", metavar="ID",
                    help="flag deliverables with nothing committed to this sprint "
                         "or staged Next")
+    portfolio_flags(s)
     s.set_defaults(func=cmd_deliverables)
 
     sp = subs.add_parser("sprints", help="seed or import the sprint calendar")
@@ -4551,6 +4725,7 @@ def main():
     s.add_argument("--root", help="the folder whose conventions files and registers are "
                                   "extended (default: the current one)")
     s.add_argument("--dry-run", action="store_true")
+    portfolio_flags(s)
     s.set_defaults(func=cmd_sprints_extend)
 
     args = p.parse_args()

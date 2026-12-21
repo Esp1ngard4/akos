@@ -1,0 +1,375 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Project Portfolio Dashboard</title>
+<meta name="generator" content="project-portfolio-manager" data-values-hash="{{HASH}}">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/gridjs@5.0.2/dist/theme/mermaid.min.css" integrity="sha384-chVLcbHAFi4qBVYz3kGPF/TZl/TGBmiPJdSAqtCGmCJEHn5smFMLz6dXfma3wHZ" crossorigin="anonymous">
+<script src="https://cdn.jsdelivr.net/npm/gridjs@5.0.2/dist/gridjs.umd.js" integrity="sha384-/XXDzxe4FsGiAe50i/u9pY/Vy/uX654MHB1xoc1BJNnH1WXHhqHga9g3q5tF4gj7" crossorigin="anonymous"></script>
+<style>
+/* Colours are tokens; dark mode redefines them, it is not a filter. */
+:root {
+  color-scheme: light dark;
+  --bg: #f5f6f8; --surface: #ffffff; --surface-2: #f1f3f6; --line: #e3e6eb;
+  --ink: #1f2430; --ink-2: #4b5363; --muted: #868e9c;
+  --accent: #2f5496; --accent-soft: #e6ecf7;
+  --warn: #9a5b00; --warn-soft: #fdf1d8; --warn-row: #fffaf0;
+  --bad: #b42323; --bad-soft: #fde4e4;
+  --good: #1f7a3d;
+  --st-active: #2f5496; --st-hold: #c98a14; --st-someday: #8b74c9; --st-finished: #3f9a5c; --st-dropped: #a3aab5;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #0f1217; --surface: #171b22; --surface-2: #1f242d; --line: #2b313c;
+    --ink: #e7e9ee; --ink-2: #b6bcc7; --muted: #7f8794;
+    --accent: #8db0ec; --accent-soft: #1d2940;
+    --warn: #f0b75c; --warn-soft: #3a2b10; --warn-row: #1f1b12;
+    --bad: #f29191; --bad-soft: #3d1818;
+    --good: #72cf8f;
+    --st-active: #6f96dd; --st-hold: #d9a03a; --st-someday: #a28ddb; --st-finished: #5bb877; --st-dropped: #6c7480;
+  }
+}
+* { box-sizing: border-box; margin: 0; padding: 0; }
+body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; background: var(--bg); color: var(--ink);
+       padding: 20px 24px 40px; font-size: 14px; line-height: 1.45; }
+.page { max-width: 1320px; margin: 0 auto; }
+.header { margin-bottom: 18px; }
+.header h1 { font-size: 22px; font-weight: 700; color: var(--ink); }
+.header .subtitle { color: var(--muted); font-size: 13px; margin-top: 2px; }
+.tabs { display: flex; gap: 2px; margin-bottom: 18px; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+.tab { padding: 9px 14px; cursor: pointer; font-size: 14px; font-weight: 600; color: var(--muted);
+       border-bottom: 2px solid transparent; margin-bottom: -1px; }
+.tab:hover { color: var(--ink); }
+.tab.active { color: var(--accent); border-bottom-color: var(--accent); }
+.panel { display: none; }
+.panel.active { display: block; }
+.card { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 16px 18px; margin-bottom: 16px; }
+.card h2 { font-size: 15px; font-weight: 700; margin-bottom: 4px; }
+.card .lede { font-size: 13px; color: var(--muted); margin-bottom: 12px; }
+
+/* Headline: the open portfolio. A number turns red only when there is something to do. */
+.kpi-row { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 12px; margin-bottom: 8px; }
+.kpi { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; }
+.kpi .value { font-size: 26px; font-weight: 700; line-height: 1.1; }
+.kpi .label { font-size: 12px; color: var(--muted); margin-top: 2px; }
+.kpi.bad { border-color: var(--bad); background: var(--bad-soft); }
+.kpi.bad .value { color: var(--bad); }
+.kpi.warn { border-color: var(--warn); background: var(--warn-soft); }
+.kpi.warn .value { color: var(--warn); }
+.kpi.zero .value { color: var(--muted); }
+.history { font-size: 13px; color: var(--muted); margin-bottom: 18px; }
+.history a { color: var(--accent); cursor: pointer; text-decoration: none; }
+
+.layout { display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: 16px; align-items: start; }
+
+/* The ranked table */
+table.rank { width: 100%; border-collapse: collapse; }
+.rank th { text-align: left; font-size: 12px; font-weight: 600; color: var(--muted); padding: 6px 10px; border-bottom: 1px solid var(--line); }
+.rank td { padding: 10px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+.rank tr:last-child td { border-bottom: 0; }
+.rank tr.attn td { background: var(--warn-row); }
+.rank .n { color: var(--muted); font-variant-numeric: tabular-nums; width: 28px; }
+.rank .name { font-weight: 600; }
+.rank .id { color: var(--muted); font-weight: 400; margin-right: 6px; font-variant-numeric: tabular-nums; }
+.rank .sub { font-size: 12px; color: var(--muted); margin-top: 2px; }
+.rank .chips { margin-top: 5px; display: flex; gap: 4px; flex-wrap: wrap; }
+.score { display: flex; align-items: center; gap: 8px; min-width: 110px; }
+.score .num { font-weight: 700; width: 24px; text-align: right; font-variant-numeric: tabular-nums; }
+.score .bar { flex: 1; height: 6px; background: var(--surface-2); border-radius: 3px; overflow: hidden; }
+.score .bar span { display: block; height: 100%; background: var(--accent); border-radius: 3px; }
+.when { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.when .rel { display: block; font-size: 12px; color: var(--muted); }
+
+.chip { display: inline-block; font-size: 11.5px; line-height: 1; padding: 4px 7px; border-radius: 999px; white-space: nowrap;
+        background: var(--surface-2); color: var(--ink-2); border: 1px solid var(--line); }
+.chip.warn { background: var(--warn-soft); color: var(--warn); border-color: transparent; font-weight: 600; }
+.chip.bad { background: var(--bad-soft); color: var(--bad); border-color: transparent; font-weight: 600; }
+.chip.hold { background: transparent; color: var(--st-hold); border-color: var(--st-hold); }
+
+/* Area bars */
+.bars { display: grid; gap: 8px; }
+.bars .row { display: grid; grid-template-columns: minmax(0, 1fr) 24px; gap: 8px; align-items: center; }
+.bars .lbl { font-size: 13px; margin-bottom: 3px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bars .track { height: 8px; background: var(--surface-2); border-radius: 4px; overflow: hidden; }
+.bars .track span { display: block; height: 100%; background: var(--accent); border-radius: 4px; }
+.bars .cnt { font-weight: 700; text-align: right; font-variant-numeric: tabular-nums; }
+
+details.howto { font-size: 13px; color: var(--ink-2); }
+details.howto summary { cursor: pointer; color: var(--muted); font-weight: 600; }
+details.howto p { margin-top: 8px; }
+
+/* Status strip on All projects */
+.strip { display: flex; height: 14px; border-radius: 7px; overflow: hidden; gap: 2px; margin: 4px 0 10px; }
+.strip span { display: block; cursor: pointer; }
+.legend { display: flex; gap: 16px; flex-wrap: wrap; font-size: 13px; color: var(--ink-2); }
+.legend .item { cursor: pointer; display: flex; align-items: center; gap: 6px; }
+.legend .sw { width: 10px; height: 10px; border-radius: 3px; display: inline-block; }
+.legend b { color: var(--ink); }
+
+.filters { display: flex; gap: 10px; margin-bottom: 12px; flex-wrap: wrap; }
+.filters select, .filters input { padding: 7px 10px; border: 1px solid var(--line); border-radius: 8px; font-size: 13px;
+                                  background: var(--surface); color: var(--ink); }
+.filters input { min-width: 260px; }
+
+/* Grid.js, brought onto the same tokens */
+/* Grids render into hidden tabs, so they get no measured widths: the table fills its wrapper and scrolls when it must. */
+.gridjs-container { color: var(--ink); padding: 0; width: 100% !important; }
+.gridjs-container .gridjs-wrapper { overflow-x: auto; }
+.gridjs-container table.gridjs-table { width: 100% !important; table-layout: auto !important; }
+.gridjs-container th.gridjs-th, .gridjs-container td.gridjs-td { border-left: 0 !important; border-right: 0 !important; width: auto !important; }
+.gridjs-wrapper { border: 1px solid var(--line); border-radius: 10px; box-shadow: none; }
+.gridjs-container table.gridjs-table { font-size: 13px; }
+.gridjs-container th.gridjs-th { background: var(--surface-2); color: var(--ink-2); border: 0; border-bottom: 1px solid var(--line);
+                                 font-size: 12px; font-weight: 600; padding: 9px 12px; }
+.gridjs-container td.gridjs-td { background: var(--surface); color: var(--ink); border: 0; border-bottom: 1px solid var(--line);
+                                 padding: 9px 12px; vertical-align: top; }
+.gridjs-container tr:hover td.gridjs-td { background: var(--surface-2); }
+.gridjs-container .gridjs-footer { background: var(--surface); border: 1px solid var(--line); border-top: 0; box-shadow: none;
+                                   border-radius: 0 0 10px 10px; color: var(--muted); }
+.gridjs-container .gridjs-pagination .gridjs-pages button { background: var(--surface); color: var(--ink-2); border-color: var(--line); }
+.gridjs-container .gridjs-pagination .gridjs-pages button.gridjs-currentPage { background: var(--accent-soft); color: var(--accent); }
+.gridjs-container .gridjs-pagination .gridjs-summary { color: var(--muted); }
+.gridjs-container th.gridjs-th-sort:hover, .gridjs-container th.gridjs-th-sort:focus { background: var(--surface-2); }
+.gridjs-container button.gridjs-sort { filter: grayscale(1) opacity(.6); }
+.clip { max-width: 360px; }
+.nowrap { white-space: nowrap; }
+.scroll-x { overflow-x: auto; }
+
+@media (max-width: 1100px) { .layout { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 700px) {
+  body { padding: 16px; }
+  .kpi-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .rank .hide-sm { display: none; }
+  .score { min-width: 0; }
+  .score .bar { display: none; }
+  .filters input { min-width: 0; flex: 1; }
+}
+</style>
+</head>
+<body>
+<div class="page">
+
+<div class="header">
+  <h1>Project Portfolio</h1>
+  <div class="subtitle">Project Register &middot; generated {{GENERATED}}</div>
+</div>
+
+<div class="tabs">
+  <div class="tab active" data-tab="portfolio">Portfolio</div>
+  <div class="tab" data-tab="all">All projects</div>
+  <div class="tab" data-tab="findings">Findings</div>
+  <div class="tab" data-tab="reviews">Reviews</div>
+  <div class="tab" data-tab="changes">Change log</div>
+</div>
+
+<div id="portfolio" class="panel active">
+  <div class="kpi-row" id="kpis"></div>
+  <div class="history" id="history"></div>
+  <div class="layout">
+    <div class="card">
+      <h2>Open projects, ranked</h2>
+      <p class="lede">By score; on-hold projects after the active ones. Amber rows have something to look at.</p>
+      <div class="scroll-x"><table class="rank">
+        <thead><tr><th>#</th><th>Project</th><th>Score</th><th class="hide-sm">Next review</th><th class="hide-sm">Has</th></tr></thead>
+        <tbody id="rankBody"></tbody>
+      </table></div>
+    </div>
+    <div>
+      <div class="card">
+        <h2>Open projects by area</h2>
+        <p class="lede">How many open projects each area holds.</p>
+        <div class="bars" id="afBars"></div>
+      </div>
+      <div class="card">
+        <details class="howto">
+          <summary>How to read this</summary>
+          <p><b>Score</b> = (1.5 &times; urgency + importance) / 12.5 &times; 100, from the latest review.</p>
+          <p><b>Look at</b> flags a review that is due or never happened, a project with no score, a planned end that slipped, a missing brief or a lean one on a project with a WBS, and register errors.</p>
+          <p><b>Has</b> shows what the project keeps: its brief, lean (L) or full (F), and a WBS, RAID or tracker where it has one. Their absence is not flagged: a small project may rightly have none. A missing folder is flagged in red.</p>
+          <p><b>Next review</b> is counted from the day the page is opened, not the day it was generated.</p>
+        </details>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div id="all" class="panel">
+  <div class="card">
+    <h2>All projects by status</h2>
+    <div class="strip" id="strip"></div>
+    <div class="legend" id="legend"></div>
+  </div>
+  <div class="filters">
+    <select id="fStatus"><option value="">All statuses</option></select>
+    <select id="fAF"><option value="">All areas</option></select>
+    <input type="text" id="fSearch" placeholder="Search name, outcome, notes...">
+  </div>
+  <div id="allGrid"></div>
+</div>
+
+<div id="findings" class="panel"><div id="findingsGrid"></div></div>
+<div id="reviews" class="panel"><div id="reviewsGrid"></div></div>
+<div id="changes" class="panel"><div id="changesGrid"></div></div>
+
+</div>
+<script>
+const PROJECTS = {{PROJECTS}};
+const REVIEWS = {{REVIEWS}};
+const CHANGES = {{CHANGES}};
+const FINDINGS = {{FINDINGS}};
+const TODAY = new Date().toISOString().slice(0, 10);
+const OPEN = ['Active', 'On Hold'];
+const STATUSES = ['Active', 'On Hold', 'Someday Maybe', 'Finished', 'Dropped'];
+const STATUS_VAR = {'Active': '--st-active', 'On Hold': '--st-hold', 'Someday Maybe': '--st-someday',
+                    'Finished': '--st-finished', 'Dropped': '--st-dropped'};
+
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[c]));
+const chip = (text, cls = '') => `<span class="chip ${cls}">${esc(text)}</span>`;
+const count = (arr, f) => arr.filter(f).length;
+
+function showTab(name) {
+  document.querySelectorAll('.panel, .tab').forEach(el => el.classList.remove('active'));
+  document.querySelector(`.tab[data-tab="${name}"]`).classList.add('active');
+  document.getElementById(name).classList.add('active');
+}
+document.querySelectorAll('.tab').forEach(tab => tab.addEventListener('click', () => showTab(tab.dataset.tab)));
+
+const open = PROJECTS.filter(p => OPEN.includes(p.Status));
+// Errors, and the brief warnings: every open project has a brief (TD.19).
+const errorsFor = id => FINDINGS.filter(f => f.Project === id &&
+  (f.Severity === 'error' || f.Finding.startsWith('brief: '))).map(f => f.Finding);
+// Next Review is computed against today when the page opens, not when it was generated.
+const reviewDue = p => !p['Next Review'] || p['Next Review'] <= TODAY;
+function lookAt(p) {
+  const look = [];
+  if (reviewDue(p)) look.push(p['Next Review'] ? 'review due' : 'never reviewed');
+  if (p.Score === null || p.Score === undefined) look.push('unscored');
+  if (p['Current Planned End'] && p['Planned End'] && p['Current Planned End'] > p['Planned End']) look.push('slipped');
+  return look.concat(errorsFor(p.ID));
+}
+
+// Headline
+const attention = open.filter(p => lookAt(p).length);
+const kpis = [
+  {v: count(PROJECTS, p => p.Status === 'Active'), l: 'Active'},
+  {v: count(PROJECTS, p => p.Status === 'On Hold'), l: 'On hold'},
+  {v: attention.length, l: 'Need a look', warn: true},
+  {v: count(open, reviewDue), l: 'Review due', bad: true},
+  {v: count(FINDINGS, f => f.Severity === 'error'), l: 'Register errors', bad: true},
+];
+document.getElementById('kpis').innerHTML = kpis.map(k =>
+  `<div class="kpi${k.v ? (k.bad ? ' bad' : k.warn ? ' warn' : '') : ' zero'}"><div class="value">${k.v}</div><div class="label">${k.l}</div></div>`).join('');
+document.getElementById('history').innerHTML = 'Also in the register: ' +
+  ['Someday Maybe', 'Finished', 'Dropped'].map(s => `${count(PROJECTS, p => p.Status === s)} ${s.toLowerCase()}`).join(' &middot; ') +
+  ' &middot; <a id="toAll">all projects &rarr;</a>';
+document.getElementById('toAll').addEventListener('click', () => showTab('all'));
+
+// Ranked table
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const shortDate = d => { const [y, m, day] = d.split('-'); return `${+day} ${MONTHS[+m - 1]}${y !== TODAY.slice(0, 4) ? ' ' + y : ''}`; };
+const daysFrom = d => Math.round((Date.parse(d) - Date.parse(TODAY)) / 864e5);
+function whenCell(p) {
+  const d = p['Next Review'];
+  if (!d) return chip('never reviewed', 'bad');
+  const n = daysFrom(d);
+  const rel = n < 0 ? `${-n}d overdue` : n === 0 ? 'today' : `in ${n}d`;
+  return `<span class="when">${shortDate(d)}<span class="rel">${rel}</span></span>`;
+}
+function hasCell(p) {
+  const out = [];
+  if (p.has_folder === false) out.push(chip('no folder', 'bad'));
+  if (p.has_brief) out.push(chip('Brief ' + ({lean: 'L', full: 'F'}[p.has_brief_size] || '')));
+  if (p.has_wbs) out.push(chip('WBS'));
+  if (p.has_raid) out.push(chip('RAID'));
+  if (p.has_tracker) out.push(chip('Tracker'));
+  return `<div class="chips" style="margin-top:0">${out.join('')}</div>`;
+}
+const ranked = [...open].sort((a, b) =>
+  (a.Status !== 'Active') - (b.Status !== 'Active') || (b.Score ?? -1) - (a.Score ?? -1) || a.ID - b.ID);
+document.getElementById('rankBody').innerHTML = ranked.map((p, i) => {
+  const look = lookAt(p);
+  const sub = [p['Primary Area'], p.Serves ? 'serves ' + p.Serves : ''].filter(Boolean).map(esc).join(' &middot; ');
+  const chips = (p.Status === 'On Hold' ? [chip('on hold', 'hold')] : []).concat(look.map(l => chip(l, 'warn')));
+  const score = p.Score ?? null;
+  return `<tr class="${look.length ? 'attn' : ''}">
+    <td class="n">${i + 1}</td>
+    <td title="${esc(p.Outcome || '')}"><div class="name"><span class="id">P${p.ID}</span>${esc(p.Name)}</div>
+      <div class="sub">${sub}</div>${chips.length ? `<div class="chips">${chips.join('')}</div>` : ''}</td>
+    <td><div class="score" title="urgency ${p.Urgency ?? '-'}, importance ${p.Importance ?? '-'}">
+      <span class="num">${score ?? '&ndash;'}</span><span class="bar"><span style="width:${score ?? 0}%"></span></span></div></td>
+    <td class="hide-sm">${whenCell(p)}</td>
+    <td class="hide-sm">${hasCell(p)}</td>
+  </tr>`;
+}).join('');
+
+// Area bars
+const afCounts = {};
+open.forEach(p => { const k = p['Primary Area'] || '(none)'; afCounts[k] = (afCounts[k] || 0) + 1; });
+const afKeys = Object.keys(afCounts).sort((a, b) => afCounts[b] - afCounts[a] || a.localeCompare(b));
+const afMax = Math.max(1, ...Object.values(afCounts));
+document.getElementById('afBars').innerHTML = afKeys.map(k =>
+  `<div class="row"><div><div class="lbl" title="${esc(k)}">${esc(k)}</div>
+     <div class="track"><span style="width:${afCounts[k] / afMax * 100}%"></span></div></div>
+   <div class="cnt">${afCounts[k]}</div></div>`).join('');
+
+// All projects: status strip, filters, grid
+const fStatus = document.getElementById('fStatus'), fAF = document.getElementById('fAF'), fSearch = document.getElementById('fSearch');
+const statusCounts = STATUSES.map(s => [s, count(PROJECTS, p => p.Status === s)]).filter(([, n]) => n);
+const sw = s => `var(${STATUS_VAR[s] || '--muted'})`;
+document.getElementById('strip').innerHTML = statusCounts.map(([s, n]) =>
+  `<span data-status="${s}" title="${s}: ${n}" style="flex:${n};background:${sw(s)}"></span>`).join('');
+document.getElementById('legend').innerHTML = statusCounts.map(([s, n]) =>
+  `<span class="item" data-status="${s}"><span class="sw" style="background:${sw(s)}"></span>${s} <b>${n}</b></span>`).join('');
+document.querySelectorAll('[data-status]').forEach(el => el.addEventListener('click', () => {
+  fStatus.value = fStatus.value === el.dataset.status ? '' : el.dataset.status;
+  allGrid.updateConfig({data: allRows()}).forceRender();
+}));
+
+const addOptions = (el, values, label = v => v) => [...new Set(values.filter(Boolean))].sort().forEach(v => {
+  const o = document.createElement('option'); o.value = v; o.textContent = label(v); el.appendChild(o);
+});
+addOptions(fStatus, PROJECTS.map(p => p.Status));
+addOptions(fAF, PROJECTS.flatMap(p => [p['Primary Area']].concat((p['Other Areas'] || '').split(', '))));
+const clip = t => gridjs.html(`<div class="clip">${esc(t)}</div>`);
+const day = name => ({name, formatter: v => gridjs.html(`<span class="nowrap">${esc(v)}</span>`)});
+const statusHtml = s => gridjs.html(`<span class="legend"><span class="item"><span class="sw" style="background:${sw(s)}"></span>${esc(s)}</span></span>`);
+function allRows() {
+  const st = fStatus.value, af = fAF.value, q = fSearch.value.toLowerCase();
+  return PROJECTS.filter(p => (!st || p.Status === st)
+      && (!af || p['Primary Area'] === af || (p['Other Areas'] || '').split(', ').includes(af))
+      && (!q || [p.Name, p.Outcome, p.Notes, p.Description, p.Closure].some(t => (t || '').toLowerCase().includes(q))))
+    .map(p => ['P' + p.ID, p.Name, p.Status, p['Primary Area'] || '', p.Score ?? '', clip(p.Outcome || ''),
+               p.Raised || '', p['Last Reviewed'] || '', p.Closed || '', clip(p.Closure || ''), p.Folder || '']);
+}
+const allGrid = new gridjs.Grid({
+  columns: ['ID', 'Name', {name: 'Status', formatter: statusHtml}, 'Area', 'Score', 'Outcome', day('Raised'), day('Last reviewed'), day('Closed'), 'Closure', 'Folder'],
+  data: allRows(), sort: true, pagination: {limit: 25}, autoWidth: false,
+}).render(document.getElementById('allGrid'));
+[fStatus, fAF, fSearch].forEach(el => el.addEventListener(el.tagName === 'INPUT' ? 'input' : 'change',
+  () => allGrid.updateConfig({data: allRows()}).forceRender()));
+
+const names = Object.fromEntries(PROJECTS.map(p => [p.ID, p.Name]));
+new gridjs.Grid({
+  columns: ['Severity', 'Project', 'Finding'],
+  data: FINDINGS.map(f => [gridjs.html(chip(f.Severity, f.Severity === 'error' ? 'bad' : 'warn')),
+                           f.Project === null ? '' : 'P' + f.Project + ' ' + (names[f.Project] || ''), f.Finding]),
+  sort: true, autoWidth: false,
+}).render(document.getElementById('findingsGrid'));
+
+new gridjs.Grid({
+  columns: [day('Date'), 'Project', 'Type', 'Status', 'Urgency', 'Importance', 'Note'],
+  data: [...REVIEWS].reverse().map(r => [r.Date, 'P' + r.Project + ' ' + (names[r.Project] || ''), r.Type, r.Status,
+                                          r.Urgency ?? '', r.Importance ?? '', clip(r.Note || '')]),
+  sort: true, pagination: {limit: 25}, autoWidth: false,
+}).render(document.getElementById('reviewsGrid'));
+
+new gridjs.Grid({
+  columns: ['ID', day('Changed on'), 'Project', 'Change', 'Reason'],
+  data: [...CHANGES].reverse().map(c => [c.ID, c['Changed On'], 'P' + c.Project + ' ' + (names[c.Project] || ''),
+                                          clip(c.Change), clip(c.Reason || '')]),
+  sort: true, pagination: {limit: 25}, autoWidth: false,
+}).render(document.getElementById('changesGrid'));
+</script>
+</body>
+</html>
