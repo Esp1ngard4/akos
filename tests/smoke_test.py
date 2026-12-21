@@ -1688,6 +1688,31 @@ def test_sprint_ceremonies(root, scratch):
     check("status: a missed close-out is overdue",
           ok and "no close-out - 3 days overdue" in out, out[:200])
 
+    # --- grooming, read from the draft footer, said only while there is time ---
+    said = lambda day: "Grooming is due" in run([sr, "status", rec, "--calendar", conv,
+                                                 "--as-of", "2026-09-%02d" % day], work)[1]
+    check("status: grooming silent before end - 4 and on the close-out day",
+          not said(21) and not said(26))
+    check("status: grooming said from end - 4 to end - 1 while the draft has no figures",
+          said(22) and said(25))
+    text = io.open(record, encoding="utf-8").read()
+    io.open(record, "w", encoding="utf-8").write(text.replace("_Xh refined_ (20h", "12h refined (20h", 1))
+    ok, out = run([sr, "status", rec, "--calendar", conv, "--as-of", "2026-09-23"], work)
+    check("status: grooming under the minimum names the hours",
+          "12h refined, under the 20h minimum" in out, out[:300])
+    text = io.open(record, encoding="utf-8").read()
+    io.open(record, "w", encoding="utf-8").write(
+        text.replace("12h refined (20h", "25.5h refined (20h", 1)
+            .replace("_date, or in the closing session_", "2026-09-22", 1))
+    ok, out = run([sr, "grooming", rec, "--json"], work)
+    try:
+        g = json.loads(out)
+    except ValueError:
+        g = {}
+    check("grooming: enough hours, with the date it ran",
+          g.get("state") == "enough" and g.get("hours") == 25.5 and g.get("groomed") == "2026-09-22", out[:200])
+    check("status: grooming silent once the draft has enough", not said(23))
+
     ok, out = run([sr, "review", rec, "S26.Q3.6"], work)
     check("review appends", ok, out)
     ok, _ = run([sr, "review", rec, "S26.Q3.6"], work)

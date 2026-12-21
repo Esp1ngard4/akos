@@ -47,7 +47,7 @@ Their order is not arbitrary: each hands the next something it needs.
 
 | | When | Produces |
 |---|---|---|
-| **Backlog grooming** | ~4 days before planning | Ready candidates, and two figures in the record's draft footer |
+| **Backlog grooming** | ~4 days before planning; in the closing session when late | Ready candidates, and two figures and its date in the record's draft footer |
 | **Sprint close-out** | the sprint's last day | The record's `Review` block, then a readiness report |
 | **Sprint retrospective** | the sprint's last day, after the close-out | The record's `Retrospective` block |
 | **Sprint planning** | the next sprint's first day | The next sprint's record, opening with its `Planning` block |
@@ -69,7 +69,9 @@ Their order is not arbitrary: each hands the next something it needs.
 
 **Estimates are without AI** (`wbs-manager`, *Estimating*), so the scale does not drift and the multiplier stays visible sprint over sprint. Delivering well past the estimate is expected.
 
-**Record:** none of its own. A record asserting that a session happened proves nothing. A record of what got refined can be checked against the registers, so grooming writes only to the draft and to `Noticed`.
+**When grooming is late.** If the close-out finds the draft not groomed, or under the minimum, grooming runs inside the closing session: after the close-out, which decides what carries over, and before the retro. It is timeboxed, and its footer says it ran there. This is the default, not a question; the user can override it, by moving planning for instance. Planning with nothing refined is not an option, and the ceremony order otherwise stays as the table gives it: refinement mid-sprint keeps the closing session short, and a long session is the one that slips.
+
+**Record: its output.** Grooming's record is the draft: its rows and the two figures in its footer, with the date it ran. `sprint_record.py status` and the precheck read it, so a grooming that hasn't happened shows while there is still time to run it. There is no ceremony block beside it: a record asserting that a session happened proves nothing, while what got refined can be checked against the registers. Grooming writes only to the draft and to `Noticed`.
 
 ### Sprint close-out
 
@@ -199,8 +201,8 @@ What is **not** tested is whether the agent runs a ceremony well. No test assert
 
 | Version | Date | Changes |
 |---|---|---|
+| v1.10 | 2026-12-20 | **Grooming in the controls.** The record paragraph says what grooming's record is, its output, where it had said grooming had none: read as "nothing to check", that kept grooming out of every control, and it slipped into the planning sitting unseen. `sprint_record.py grooming` reads the draft footer (not shown, under the minimum, enough) and `status` says so from four days before the close-out to the day before. The footer gains `Groomed`, the date it ran, so hours groomed in the closing session can be told apart. *When grooming is late* sets the fallback: grooming in the closing session, after the close-out. The precheck reads the footer, not a calendar. |
 | v1.9 | 2026-11-17 | **Capacity is the hours available, and the close-out reads who did the work** (TD.1 v1.29). Planning records capacity as the hours available for this work in the sprint, leave and other commitments taken out, because it is the denominator of the sprint's leverage; a team's record gains a *Capacity by person* table (`sprint_record.py plan --people`, read by `capacity()`). The close-out runs `wbs.py people` across the sprint's registers with the record's capacity and reads each person's hours by role and leverage, naming untagged work. Grooming tags the untagged Features and Deliverables (`roles --untagged`), and planning gives each committed row an owner in a team. |
 | v1.8 | 2026-11-16 | **Grooming settles the next release's undecided scope** (TD.1 v1.28). Where a register has releases, grooming lists what is undecided for the next one (`wbs.py scope --state undecided`) and the user decides each, in or out with a reason, Musts first. |
-| v1.7 | 2026-11-11 | **The estimating rule is pointed to, not restated.** That estimates are without AI was stated here, in `sprint-facilitator` and in `sprint-planning-precheck`; it now lives once in `wbs-manager`'s *Estimating*. These keep what is theirs: the thresholds, and reading an overshoot as the accelerator. |
 
 Earlier entries are not kept here. This repository is version-controlled, so the full history of this document is in its git log; a copy of the system kept outside version control should snapshot to `PreviousV/` instead, per `method/05-versioning-discipline.md`.

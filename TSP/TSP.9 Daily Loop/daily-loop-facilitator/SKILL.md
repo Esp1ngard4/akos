@@ -83,7 +83,7 @@ Ask one question: **what is already fixed today?** That means meetings, commitme
 
 **Then what needs attention**, if anything does. The test is that ignoring it until tomorrow would cost something: someone is blocked on the user, a window closes today, or it gets harder to undo. Draw on rows committed to the current sprint whose `Planned End` is today or has passed, and on yesterday's `Risks/Blockers`. Anything that fails the test is left out, not listed as low priority. If something is critical enough to handle before the rest of the routine, say so and let the user leave to deal with it.
 
-**And any prep.** A commitment today that goes better if something is read, decided or drafted first earns one line naming it and what the prep is.
+**And any prep.** A commitment today that goes better if something is read, decided or drafted first earns one line naming it and what the prep is. On a sprint close-out day that includes what grooming produced (`sprint_record.py grooming`): not groomed, or under the minimum, means grooming runs in the closing session too, so the session needs the time for it.
 
 ### 2. Remind the inboxes
 
@@ -144,7 +144,7 @@ The current sprint is the one whose window holds today, in the sprint calendar. 
 python <skills>/sprint-facilitator/scripts/sprint_record.py status "<sprint records>" --calendar "<conventions file>"
 ```
 
-It prints sentences meant to be read out, or `No ceremony is due or outstanding`, in which case **say nothing**. A daily routine that reports a non-event every day trains its reader to skim. Raise a finding **before** proposing frogs: an overdue retro is a real claim on tomorrow. **Report and hand over; never run a ceremony from inside the stand-up.** A retro squeezed into the tail of a stand-up is the failure the two cadences are kept apart to prevent.
+It prints sentences meant to be read out, a grooming due and not done included (read from the draft's footer in the days before the close-out), or `No ceremony is due or outstanding`, in which case **say nothing**. A daily routine that reports a non-event every day trains its reader to skim. Raise a finding **before** proposing frogs: an overdue retro is a real claim on tomorrow. **Report and hand over; never run a ceremony from inside the stand-up.** A retro squeezed into the tail of a stand-up is the failure the two cadences are kept apart to prevent.
 
 **The weekly review, the same way.** Find the newest weekly record (`kind: weekly-record`). If none is newer than seven days, say so in one line ("No weekly review recorded since 18-Oct") and treat it as a frog candidate, like a ceremony that is due; `weekly-review-facilitator` runs it. If one is, say nothing. If there are no weekly records at all, say nothing: the check starts with the first review.
 

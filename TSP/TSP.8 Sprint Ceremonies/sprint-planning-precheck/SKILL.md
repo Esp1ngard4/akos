@@ -25,6 +25,14 @@ The pre-check is the second half of the close-out session. If the close-out has 
 
 From the calendar, give planning's date, which is the next sprint's first day, and how far away it is.
 
+Whether grooming happened is read from its output, never from a calendar: a slot shows grooming was booked, not that it refined anything.
+
+```bash
+python <skills>/sprint-facilitator/scripts/sprint_record.py grooming "<records>" --calendar "<conventions file>"
+```
+
+It reads the current record's draft footer: not groomed, under the minimum (with the hours), or enough, and the date grooming ran. Not groomed or under the minimum is the report's first finding; step 3's capacity check says what follows from it.
+
 ### 2. What closed, and what follows from it
 
 For each row **closed this sprint** (`Sprint Ended` is this sprint), reconstruct its context before recommending anything. Do not ask the user to recall it:
@@ -60,7 +68,7 @@ The decision is recorded with `wbs.py closeout`, as the close-out step says; thi
 **Start from the grooming draft.** The current record's `Next sprint - draft` is the bounded list grooming took on, with each row's refinement state. That list is the denominator. Then list every row with `Horizon` `Next` as a check: if the pool is much larger than the draft, grooming shortlisted only a fraction of what was ripe, and the report should say so. Add the rows the close-out sent to the sprint being planned (`wbs.py closeouts --target <next sprint>`): carried and landed work counts against capacity too.
 
 - **Capacity.** Sum the `Est.` hours on draft rows marked `ready`, and only those; an estimate on an unrefined item is a guess about work nobody has described. Compare the sum with the thresholds in `sprint-facilitator` (*Defaults*):
-  - **Below the minimum:** not enough plannable work. Recommend another grooming slot.
+  - **Below the minimum, or not groomed:** not enough plannable work. Run before the close-out day, recommend another grooming slot. At the close-out there is no day left: say that grooming runs in this session, after the close-out (`sprint-facilitator`, close-out step 6a). It is said, not asked.
   - **Between minimum and target:** enough to plan; planning will prioritise and cut.
   - **Above the target:** healthy, and planning will have real cuts to make.
 
@@ -101,6 +109,7 @@ One report, not a series of questions. Everything above the last section is evid
 <per undecided row: spillover / abandoned / not closed, with the lean>
 
 ### Next sprint candidate pool
+- Grooming: Xh ready, groomed <date> · or under the minimum · or not groomed: it runs in this session, after the close-out
 - Grooming draft: N listed, M ready (completion M/N)
 - Ready hours: X h (minimum / target per sprint-facilitator)
 - Wider Horizon Next pool: P rows [if much larger than the draft, say so]
@@ -126,4 +135,4 @@ If an item is to be prioritised, it is prioritised, refined or not. What matters
 
 - It does not write to any register or record. It recommends, and the user acts through the owning skill.
 - It does not run planning (`sprint-facilitator` does).
-- It does not groom. If the pool is too thin, the recommendation is another grooming session, not grooming on the spot.
+- It does not groom. If the pool is too thin, the recommendation is another grooming session, or at the close-out the closing-session grooming `sprint-facilitator` runs next; this check never grooms on its own.

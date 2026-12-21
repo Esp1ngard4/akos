@@ -38,6 +38,11 @@ from datetime import date, timedelta
 
 SPRINT_DAYS = 14
 DUE_IN_DAYS = 3
+# Grooming runs mid-sprint, about four days before the close-out (TD.8). From
+# that day until the day before the close-out, `status` says when the draft is
+# not ready yet; on the close-out day the readiness check takes it over.
+GROOMING_DUE_DAYS = 4
+GROOMING_MINIMUM_H = 20                  # TD.8: grooming's minimum
 
 PLAN_TEMPLATE = """# Sprint {label}
 
@@ -105,7 +110,7 @@ through rather than quietly deleted.
 |---|---|---|---|---|
 |  |  |  |  |  |
 
-**Grooming completion:** _refined_ / _listed_ · **Sufficiency:** _Xh refined_ (20h minimum, 40h target)
+**Grooming completion:** _refined_ / _listed_ · **Sufficiency:** _Xh refined_ (20h minimum, 40h target) · **Groomed:** _date, or in the closing session_
 
 ### Draft goals
 
@@ -294,10 +299,43 @@ def window(heading, fallback):
     return start, end
 
 
+FOOTER_RE = re.compile(r"^\*\*Grooming completion:\*\*.*$", re.M)
+SUFFICIENCY_RE = re.compile(r"\*\*Sufficiency:\*\*\D*?(\d+(?:\.\d+)?)\s*h")
+GROOMED_RE = re.compile(r"\*\*Groomed:\*\*\s*([^·\n]+)")
+
+
+def grooming_state(text):
+    """What the record's grooming draft shows, read from its footer line.
+
+    Grooming's record is its output: the draft's rows and the two figures in
+    its footer. Three states, which `status` and the readiness check both read:
+    'not shown' (the template's placeholder, or no footer), 'below' (fewer
+    refined hours than the minimum) and 'enough'. `hours` is the first figure
+    after *Sufficiency*; `groomed` is the footer's *Groomed* value as written
+    (a date, or 'in the closing session'), None when it says nothing.
+    """
+    section = text.split("## Next sprint - draft", 1)
+    m = FOOTER_RE.search(section[1]) if len(section) > 1 else None
+    if not m or "_Xh refined_" in m.group(0):
+        return {"state": "not shown", "hours": None, "groomed": None}
+    footer = m.group(0)
+    h = SUFFICIENCY_RE.search(footer)
+    g = GROOMED_RE.search(footer)
+    groomed = g.group(1).strip() if g else None
+    if groomed and groomed.startswith("_"):
+        groomed = None                    # the placeholder, left unfilled
+    if not h:
+        return {"state": "not shown", "hours": None, "groomed": groomed}
+    hours = float(h.group(1))
+    return {"state": "below" if hours < GROOMING_MINIMUM_H else "enough",
+            "hours": hours, "groomed": groomed}
+
+
 def read_record(path, calendar=None):
     text = open(path, encoding="utf-8").read()
     rec = {"sprint": os.path.splitext(os.path.basename(path))[0],
-           "planned": None, "review": None, "retro": None}
+           "planned": None, "review": None, "retro": None,
+           "grooming": grooming_state(text)}
     keys = {"Planning": "planned", "Review": "review", "Retrospective": "retro"}
     for kind, iso in CEREMONY_RE.findall(text):
         key = keys[kind]
@@ -703,22 +741,61 @@ def cmd_status(records_dir, as_of, length, due_in, calendar):
     else:
         finding = None
 
-    if finding is None:
+    groom = grooming_line(r, end, as_of)
+    if finding is None and groom is None:
         print("No ceremony is due or outstanding. %s runs to %s."
               % (r["sprint"], end))
         return 0
-    print(finding)
-
-    # The close-out and the readiness check share one session on the sprint's
-    # last day, followed by the retro; planning is the next day, the new
-    # sprint's first. Grooming leaves no record of its own - its evidence is the
-    # refined state of the candidates - so the precheck is the only thing that
-    # can say whether planning has anything ready to work from.
-    print("The close-out shares its session with sprint-planning-precheck: "
-          "close the sprint first, then check readiness. Grooming leaves no "
-          "record, so the state of the candidates is the only evidence it "
-          "happened.")
+    if finding:
+        print(finding)
+    if groom:
+        print(groom)
+    if finding:
+        # The close-out and the readiness check share one session on the
+        # sprint's last day, followed by the retro; planning is the next day.
+        print("The close-out shares its session with sprint-planning-precheck: "
+              "close the sprint first, then check readiness.")
     return 0
+
+
+def cmd_grooming(records_dir, as_json, calendar=None):
+    """The latest record's grooming state: what the readiness check reads."""
+    records = read_records(records_dir, calendar)
+    if not records:
+        sys.exit("No sprint has been recorded in %s." % records_dir)
+    r = records[-1]
+    g = dict(r["grooming"], sprint=r["sprint"], minimum=GROOMING_MINIMUM_H)
+    if as_json:
+        print(json.dumps(g))
+        return 0
+    if g["state"] == "not shown":
+        print("%s: the draft's footer has no figures: not groomed yet." % r["sprint"])
+    else:
+        print("%s: %gh refined, %s the %dh minimum%s." % (
+            r["sprint"], g["hours"], "under" if g["state"] == "below" else "at or over",
+            GROOMING_MINIMUM_H, "; groomed %s" % g["groomed"] if g["groomed"] else ""))
+    return 0
+
+
+def grooming_line(r, end, as_of):
+    """One sentence when grooming is due and its draft is not ready, else None.
+
+    Speaks only from GROOMING_DUE_DAYS before the close-out to the day before
+    it, while there is still a day to groom in. On the close-out day the
+    readiness check reads the same state, and TD.8's fallback applies.
+    """
+    to_end = (end - as_of).days
+    g = r.get("grooming") or {"state": "not shown"}
+    if not 1 <= to_end <= GROOMING_DUE_DAYS or g["state"] == "enough":
+        return None
+    if g["state"] == "below":
+        shows = ("shows %gh refined, under the %dh minimum"
+                 % (g["hours"], GROOMING_MINIMUM_H))
+    else:
+        shows = "has no figures yet"
+    return ("Grooming is due: %s's draft %s, and the close-out is on %s. If it "
+            "is not groomed by then, grooming runs in the closing session, "
+            "after the close-out." % (r["sprint"], shows, end))
 
 
 def main():
@@ -742,6 +819,11 @@ def main():
     s = sub.add_parser("goals", help="read every record's goals back, and check the layout")
     s.add_argument("records_dir")
     s.add_argument("--json", action="store_true", help="emit JSON for a report to consume")
+    s = sub.add_parser("grooming", help="what the latest record's grooming draft shows")
+    s.add_argument("records_dir")
+    s.add_argument("--calendar", metavar="FILE",
+                   help="JSON with a `sprints` list; the authority for dates")
+    s.add_argument("--json", action="store_true")
     s = sub.add_parser("status", help="say what is due or outstanding")
     s.add_argument("records_dir")
     s.add_argument("--calendar", metavar="FILE",
@@ -763,6 +845,8 @@ def main():
         return cmd_retro(args.records_dir, args.label)
     if args.command == "goals":
         return cmd_goals(args.records_dir, args.json)
+    if args.command == "grooming":
+        return cmd_grooming(args.records_dir, args.json, load_calendar(args.calendar))
     if args.command == "status":
         as_of = date.fromisoformat(args.as_of) if args.as_of else date.today()
         return cmd_status(args.records_dir, as_of, args.length, args.due_in,

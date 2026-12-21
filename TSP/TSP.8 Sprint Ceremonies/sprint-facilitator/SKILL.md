@@ -54,7 +54,7 @@ If the user does not say, ask the records:
 python <skill-path>/scripts/sprint_record.py status "<records>" --calendar "<conventions file>"
 ```
 
-It answers what nothing else can: was a ceremony due and never recorded. It reports a close-out or retro that is due or overdue, or a closed sprint with nothing planned after it. Report it plainly. Do not hedge an overdue ceremony. Grooming is invisible to it by design, because grooming writes no ceremony block.
+It answers what nothing else can: was a ceremony due and never recorded. It reports a close-out or retro that is due or overdue, or a closed sprint with nothing planned after it. Report it plainly. Do not hedge an overdue ceremony. Grooming it reads from its output, the draft's footer: from four days before the close-out to the day before it, a footer with no figures or under the minimum gets one line, while there is still a day to groom in. Otherwise it says nothing about grooming.
 
 The order is fixed. **On the sprint's last day the close-out runs, then the retro. Planning runs on the next sprint's first day.** Grooming runs about four days before planning. The retro precedes planning so that planning can commit to what the retro decided.
 
@@ -107,11 +107,11 @@ Grooming produces enough refined work to fill a sprint. Choosing among it is pla
    Read the output against the ready rule. A missing or thin description, acceptance criterion or estimate is a gap. A missing action plan or spec is solution space, so it is not a gap. An open RAID item against a candidate is context, not a blocker.
 6. **Estimate as you refine**, not in a batch at the end, without AI. If the user is unsure, mark it *needs sizing* rather than forcing a number. `Description`, `Acceptance Criteria` and `Estimated Effort (h)` have no `wbs.py` flag; they are plain field edits (`wbs-manager`, *Critical Design Rules*).
 7. **Set `Horizon`** the moment a row is ready: `Next` for the coming sprint, `Future` for the one after. Anything further out gets its `Planned End` and no Horizon. A horizon is a claim about the next four weeks.
-8. **Close against the draft with two figures**, written into the draft's footer line:
+8. **Close against the draft with two figures**, written into the draft's footer line, with the date grooming ran in its `Groomed` field (`in the closing session` when it ran there). `sprint_record.py status` and the precheck read this footer (`sprint_record.py grooming`), so a figure left out reads as grooming not done:
    - **Completion**: refined ÷ listed.
-   - **Sufficiency**: the `Est.` hours on rows marked `ready`, summed, against the minimum and target above. Below the minimum, say so and propose another slot rather than declaring grooming done.
+   - **Sufficiency**: the `Est.` hours on rows marked `ready`, summed, against the minimum and target above. Below the minimum, say so and propose another slot before the close-out rather than declaring grooming done. With no day left, the close-out's fallback applies (close-out step 6a).
 9. **Dropping a candidate is a deliberate act.** Strike it through with a word on why. An item carried for several sprints without being committed either goes out loud or keeps its `Carried from`, which makes the rot visible.
-10. **Grooming writes only to the draft and `Noticed`.** It leaves no ceremony block. A record that a meeting happened proves nothing; a record of what got refined can be checked against the registers.
+10. **Grooming's record is its output: the draft and its footer**, written with `Noticed` and nowhere else. There is no ceremony block beside it: a record that a meeting happened proves nothing; a record of what got refined can be checked against the registers.
 
 ## Running the sprint close-out
 
@@ -145,6 +145,7 @@ On the sprint's last day, before the retro. **It inspects the result**: what the
 
    Fill the metrics, *Effort by register* from the per-register split (skip it if there is only one register), the goals, the known gaps and the carryover. Then run `sprint_record.py goals <records>`: it reads the goals back and names anything that breaks the layout.
 6. **Then the readiness half**: `sprint-planning-precheck`, in the same session. You cannot judge readiness to commit without first knowing what closed.
+6a. **When the precheck finds grooming not done, or under the minimum, groom now**, in this session, after the close-out and before the retro: the close-out has decided what carries over, and planning with nothing refined is not an option. Run it as *Running backlog grooming* says, timeboxed, and write `in the closing session` in the footer's `Groomed` field. Do not ask whether to: say that it runs now. The user can override (moving planning, say); the default stands otherwise.
 7. **The communications due**, where a project keeps a stakeholder register (`stakeholder-manager`; a project without one has only its owner, whom the close-out already reached):
 
    ```bash
