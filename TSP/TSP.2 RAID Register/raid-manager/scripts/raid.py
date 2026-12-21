@@ -19,6 +19,7 @@ Everything else is a field edit: the register is JSON.
 import argparse
 import datetime as dt
 import getpass
+import glob
 import io
 import json
 import os
@@ -27,6 +28,29 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import registry as R                                            # noqa: E402
+
+
+def written_elsewhere(register):
+    """Why this copy must not write the register, or None: its project's own
+    copy of this tool writes it. Without project-portfolio-manager installed
+    beside this tool, or a Project Register, nothing is checked."""
+    skills = os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
+    found = None
+    for path in [os.path.join(skills, "project-portfolio-manager")] + sorted(
+            glob.glob(os.path.join(skills, "..", "*", "project-portfolio-manager"))):
+        if os.path.isdir(path):
+            found = path
+            break
+    if not found:
+        return None
+    scripts = os.path.join(found, "scripts")
+    if scripts not in sys.path:
+        sys.path.append(scripts)
+    try:
+        import portfolio as PF
+    except ImportError:
+        return None
+    return PF.written_elsewhere(register, __file__, sys.argv[1:])
 
 ENTRIES = "entries"
 ID = "RAID.ID"
@@ -291,6 +315,9 @@ def template_hint(typ):
 
 
 def report(args, data, note):
+    elsewhere = written_elsewhere(args.register)
+    if elsewhere:
+        sys.exit(elsewhere)
     print(note)
     if getattr(args, "dry_run", False):
         print("\n  dry run - nothing written.")
@@ -687,6 +714,9 @@ def cmd_migrate(args):
     if not args.apply:
         print("Dry run. Re-run with --apply to write.")
         return 0
+    elsewhere = written_elsewhere(args.register)
+    if elsewhere:
+        sys.exit(elsewhere)
     apply_schema(data, missing_fields, missing_values)
     for row, entry in plan:
         row[LOG] = [entry]

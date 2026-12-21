@@ -412,9 +412,137 @@ def main():
               code == 0 and "Open projects by area" in html and "{{" not in html, out)
     finally:
         shutil.rmtree(root, ignore_errors=True)
+    own_tools()
     other_installs()
     print("All checks passed." if not failed else "%d check(s) failed." % len(failed))
     return 1 if failed else 0
+
+def own_tools():
+    """Reading and writing through a project's own tools, and the format check
+    every registry.py copy makes."""
+    import hashlib
+    import importlib.util
+    print("A project's own tools, and the format check")
+    skills = os.path.dirname(os.path.dirname(HERE))
+    copies = {os.path.realpath(c) for pattern in (os.path.join(skills, "*", "scripts", "registry.py"),
+                                                  os.path.join(skills, "..", "*", "*", "scripts", "registry.py"))
+              for c in glob.glob(pattern)}
+    hashes = {hashlib.sha256(open(c, "rb").read()).hexdigest() for c in copies}
+    check("every registry.py copy is the same file (%d copies)" % len(copies), len(copies) >= 2 and len(hashes) == 1,
+          sorted(copies))
+    spec = importlib.util.spec_from_file_location("smoke_registry", os.path.join(HERE, "registry.py"))
+    reg_mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(reg_mod)
+    WBS = os.path.join(WBS_DIR, "wbs.py")
+
+    root = tempfile.mkdtemp(prefix="prj-smoke-own-")
+    try:
+        reg, conv, records = build(root)
+        run(PRJ, "migrate", reg, "--apply")
+        run(PRJ, "portfolio", "add", reg, "Delivery", "--owner", "Ana", "--members", "Ana",
+            "--conventions", conv, "--records", records, "--reason", "smoke")
+        for ref in ("P.1", "P.2"):
+            run(PRJ, "portfolio", "member", reg, "--portfolio", "Delivery", "--ref", ref, "--mark", "planned here",
+                "--since", "start", "--reason", "smoke")
+        newer = os.path.join(root, "newer.json")
+        jsave(newer, {"meta": {"kind": "wbs-register", "version": reg_mod.FORMAT_VERSION + 1}, "items": []})
+        try:
+            reg_mod.load(newer)
+            check("a register in a newer format is refused by registry.load", False, "it loaded")
+        except reg_mod.NewerFormat as err:
+            check("a register in a newer format is refused by registry.load", "newer tool" in str(err), err)
+
+        beta = os.path.join(root, "Elsewhere", "Team B", "P2 Beta")
+        beta_wbs = os.path.join(beta, "01. PrjMgm", "WBS P2 Beta.json")
+        alpha_wbs = os.path.join(root, "Projects", "P1 Alpha", "PrjMgm", "WBS P1 Alpha.json")
+        run(WBS, "add", beta_wbs, "Beta's first")
+        own_copy = os.path.join(beta, "tools", "wbs-manager")
+        shutil.copytree(os.path.dirname(WBS_DIR), own_copy, ignore=shutil.ignore_patterns("__pycache__"))
+        run(PRJ, "set", reg, "--id", "2", "--tools", "tools", "--reason", "smoke")
+
+        def by_project():
+            code, out = run(WBS, "metrics", "--sprint", "S99.Q1.2", "--portfolio", "Delivery",
+                            "--project-register", reg, "--json")
+            try:
+                m = json.JSONDecoder().raw_decode(out[out.index("{"):])[0]   # the reach line follows it
+            except ValueError:
+                return {}, out
+            return {p["scope"]: p.get("read_by") for p in m.get("by_project") or [m]}, out
+
+        got, out = by_project()
+        check("an untrusted project is read by the portfolio's reader", got.get("P2 Beta") == "portfolio reader", got or out)
+        run(PRJ, "set", reg, "--id", "2", "--trusted", "Y", "--reason", "smoke")
+        got, out = by_project()
+        check("a trusted project is read through its own tool", got.get("P2 Beta") == "own tool"
+              and got.get("P1 Alpha") == "portfolio reader", got or out)
+        code, out = run(WBS, "metrics", "--sprint", "S99.Q1.2", "--portfolio", "Delivery", "--project-register", reg)
+        check("...and the run says which step read what", "1 through its own tools" in out
+              and "Read by          its own tool: P2 Beta" in out, out)
+        report = os.path.join(sibling("reporting"), "scripts", "report.py")
+        code, out = run(report, "sprint", "--sprint", "S99.Q1.2", "--portfolio", "Delivery", "--project-register", reg,
+                        "--out-dir", os.path.join(root, "Reports"))
+        recs = [os.path.join(dp, f) for dp, _d, fs in os.walk(os.path.join(root, "Reports")) for f in fs]
+        rec = jload([r for r in recs if r.endswith(".json")][0]) if any(r.endswith(".json") for r in recs) else {}
+        page = io.open([r for r in recs if r.endswith(".html")][0], encoding="utf-8").read() if rec else ""
+        check("the sprint update keeps the step for each project, and the page shows it",
+              (rec.get("read_by") or {}).get("P2 Beta") == "own tool" and "through its own tools" in page, out[-500:])
+
+        w = jload(alpha_wbs)
+        w["meta"]["version"] = reg_mod.FORMAT_VERSION + 1
+        jsave(alpha_wbs, w)
+        got, out = by_project()
+        check("a register in a newer format is named as not read, and the run carries on",
+              "P1 Alpha" not in got and "P2 Beta" in got and "written by a newer tool" in out, got or out)
+        w["meta"]["version"] = reg_mod.FORMAT_VERSION
+        jsave(alpha_wbs, w)
+
+        # The write guard, with the Project Register found from the register's own folder
+        write = lambda tool, path: run(tool, "note", path, "--id", "1", "--title", "smoke", "a note")
+        code, out = write(WBS, beta_wbs)
+        check("the portfolio's copy refuses to write a register whose project has its own tools",
+              code != 0 and "whose own tools write it" in out, out)
+        check("...and says how to hold the write", "sprint_record.py hold" in out, out)
+        code, out = write(os.path.join(own_copy, "scripts", "wbs.py"), beta_wbs)
+        check("its own copy writes it", code == 0, out)
+        code, out = write(WBS, alpha_wbs)
+        check("a project with no tools of its own is written by the portfolio's copy", code == 0, out)
+
+        # The same guard in the RAID and Stakeholder tools
+        others = {"raid.py": os.path.join(sibling("raid-manager"), "scripts"),
+                  "stk.py": os.path.join(sibling("stakeholder-manager"), "scripts")}
+        for script, src in others.items():
+            shutil.copytree(os.path.dirname(src), os.path.join(beta, "tools", os.path.basename(os.path.dirname(src))),
+                            ignore=shutil.ignore_patterns("__pycache__"))
+        regs = {}
+        for name, folder in (("Beta", os.path.dirname(beta_wbs)), ("Alpha", os.path.dirname(alpha_wbs))):
+            raid = os.path.join(folder, "RAID %s.json" % name)
+            run(os.path.join(others["raid.py"], "create_raid.py"), raid, name)
+            run(os.path.join(others["stk.py"], "create_stk.py"), folder, "--scope", name)
+            regs[name] = {"raid.py": raid, "stk.py": os.path.join(folder, "Stakeholders %s.json" % name)}
+        writes = {"raid.py": lambda path: ["add", path, "Try it", "--type", "Action", "--description", "smoke"],
+                  "stk.py": lambda path: ["add-group", path, "Site team", "--purpose", "smoke"]}
+        for script, src in others.items():
+            go = lambda tool, path: run(tool, *writes[script](path))
+            code, out = go(os.path.join(src, script), regs["Beta"][script])
+            check("%s refuses a register whose project's own copy writes it, and says how to hold the write" % script,
+                  code != 0 and "whose own tools write it" in out and "--write \"%s add" % script in out, out)
+            own = os.path.join(beta, "tools", os.path.basename(os.path.dirname(src)), "scripts", script)
+            code, out = go(own, regs["Beta"][script])
+            check("...its own copy writes it (%s)" % script, code == 0, out)
+            code, out = go(os.path.join(src, script), regs["Alpha"][script])
+            check("...and a project with no tools of its own is written as before (%s)" % script, code == 0, out)
+
+        # A write its own tools can't make here is held in the portfolio's record
+        f91 = os.path.join(sibling("sprint-facilitator"), "scripts", "sprint_record.py")
+        with io.open(os.path.join(records, "S99.Q1.2.md"), "a", encoding="utf-8") as fh:
+            fh.write("\n## Noticed\n\n| What | Routed to | Landed |\n|---|---|---|\n|  |  |  |\n")
+        code, out = run(f91, "hold", "-", "S99.Q1.2", "--portfolio", "Delivery", "--member", "P.2",
+                        "--write", "wbs.py set 'WBS P2 Beta.json' --id 1 --status Done", "--project-register", reg)
+        noticed = io.open(os.path.join(records, "S99.Q1.2.md"), encoding="utf-8").read()
+        check("a write that can't run is held in the portfolio's record, under Noticed",
+              code == 0 and "Held for P2 Beta" in noticed.split("## Noticed", 1)[-1], out + noticed[-400:])
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
 
 
 def other_installs():

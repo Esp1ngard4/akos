@@ -26,6 +26,7 @@ it, which is kept out of git. No row is ever deleted - it goes Inactive.
 """
 import argparse
 import datetime as dt
+import glob
 import io
 import os
 import re
@@ -36,6 +37,29 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import registry as R                                            # noqa: E402
 import stk_register as STK                                      # noqa: E402
 import stk_schema as S                                          # noqa: E402
+
+
+def written_elsewhere(register):
+    """Why this copy must not write the register, or None: its project's own
+    copy of this tool writes it. Without project-portfolio-manager installed
+    beside this tool, or a Project Register, nothing is checked."""
+    skills = os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
+    found = None
+    for path in [os.path.join(skills, "project-portfolio-manager")] + sorted(
+            glob.glob(os.path.join(skills, "..", "*", "project-portfolio-manager"))):
+        if os.path.isdir(path):
+            found = path
+            break
+    if not found:
+        return None
+    scripts = os.path.join(found, "scripts")
+    if scripts not in sys.path:
+        sys.path.append(scripts)
+    try:
+        import portfolio as PF
+    except ImportError:
+        return None
+    return PF.written_elsewhere(register, __file__, sys.argv[1:])
 
 # CLI option -> (field, vocabulary or None). By collection.
 OPTIONS = {
@@ -168,6 +192,9 @@ def find_row(data, ref):
 
 
 def finish(args, path, data, message):
+    elsewhere = written_elsewhere(path)
+    if elsewhere:
+        sys.exit(elsewhere)
     print(message)
     if getattr(args, "dry_run", False):
         print("\n  dry run - nothing written.")

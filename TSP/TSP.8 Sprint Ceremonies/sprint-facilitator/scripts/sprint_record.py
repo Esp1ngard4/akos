@@ -11,6 +11,7 @@
     python sprint_record.py goals  --portfolio <name> [--json]     # the portfolio's records folder
     python sprint_record.py plan-member - "S26.Q3.6" --portfolio <name> --member P.12   # a project that plans itself
     python sprint_record.py rank   --portfolio <name> [--sprint S26.Q3.6] [--json]
+    python sprint_record.py hold   - "S26.Q3.6" --portfolio <name> --member P.12 --write "wbs.py set ..."
 
 One Markdown file per sprint, holding the sprint's whole arc: `plan` creates
 it, `review` records what the sprint delivered, and `retro` appends how the
@@ -1105,6 +1106,53 @@ def cmd_plan_member(args):
     return 0
 
 
+NOTICED_TABLE = "| What | Routed to | Landed |\n|---|---|---|\n"
+
+
+def add_noticed(path, what, routed):
+    """A row in the record's Noticed table, in place of its empty prompt row."""
+    text = open(path, encoding="utf-8").read()
+    at = text.find("## Noticed")
+    head = text.find(NOTICED_TABLE, at) if at >= 0 else -1
+    if head < 0:
+        return False
+    start = head + len(NOTICED_TABLE)
+    rows_end = start
+    while text.startswith("|", rows_end):
+        rows_end = text.index("\n", rows_end) + 1 if "\n" in text[rows_end:] else len(text)
+    rows = text[start:rows_end]
+    line = "| %s | %s |  |\n" % (what.replace("|", "/"), routed.replace("|", "/"))
+    rows = rows.replace("|  |  |  |\n", "", 1) + line
+    with open(path, "w", encoding="utf-8", newline="\n") as fh:
+        fh.write(text[:start] + rows + text[rows_end:])
+    return True
+
+
+def cmd_hold(args):
+    """A write the project's own tools must make, and can't here: held in the
+    portfolio's record, in Noticed, so it is raised rather than lost and never
+    made by a copy that wasn't installed with the register."""
+    PF = portfolio_module()
+    data, reg = PF.load(args.project_register)
+    pf = PF.find(data, args.portfolio)
+    sprint = slug(args.label)
+    want = PF.normal_ref(args.member)
+    m = next((x for x in PF.members_of(data, reg, pf, sprint if PF.SPRINT.match(sprint) else None)
+              if x["ref"] == want), None)
+    if not m:
+        sys.exit("%s is not a member of %s at %s." % (want, PF.label(pf), sprint))
+    folder = args.records_dir if args.records_dir not in (None, "-") else PF.rel_path(reg, pf.get("Records"))
+    record = path_for(folder, args.label)
+    if not os.path.exists(record):
+        sys.exit("%s has no record for %s yet: plan it first." % (PF.label(pf), sprint))
+    what = "Held for %s: `%s` - its own tools could not run here" % (m["name"], args.write.strip())
+    if not add_noticed(record, what, "%s's own tools, with its team" % m["ref"]):
+        sys.exit("%s has no Noticed table to hold it in." % record)
+    print("Held in %s, under Noticed: %s" % (record, what))
+    print("  Raise it at the sitting; mark it Landed once its own tools have made the write.")
+    return 0
+
+
 def cmd_rank(args):
     """Every member ranked, watched ones included, beside the hours each takes
     this sprint: they compete for the same hours and attention. The ranking is
@@ -1216,6 +1264,13 @@ def main():
     s.add_argument("--portfolio", required=True)
     s.add_argument("--member", required=True, help="the project's reference, P.12")
     s.add_argument("--project-register", dest="project_register")
+    s = sub.add_parser("hold", help="a write a project's own tools must make, held in the portfolio's record")
+    s.add_argument("records_dir", help="the portfolio's records folder, or - for its own")
+    s.add_argument("label")
+    s.add_argument("--portfolio", required=True)
+    s.add_argument("--member", required=True)
+    s.add_argument("--write", required=True, help="the command its own tools are to run")
+    s.add_argument("--project-register", dest="project_register")
     s = sub.add_parser("rank", help="every member ranked, watched ones included, with the hours each takes")
     s.add_argument("--portfolio", required=True)
     s.add_argument("--sprint")
@@ -1269,6 +1324,8 @@ def main():
         return cmd_plan_member(args)
     if args.command == "rank":
         return cmd_rank(args)
+    if args.command == "hold":
+        return cmd_hold(args)
     if args.command == "review":
         return cmd_review(args.records_dir, args.label)
     if args.command == "retro":

@@ -42,7 +42,13 @@ Each project planned here goes through planning's steps in `SKILL.md`, unchanged
 python <sr> plan-member - "<label>" --portfolio <name> --member P.12
 ```
 
-It writes the project's record in its own `Sprints/`, with the project's own copy of this tool when it has one and its location is trusted (otherwise refused, and its team writes it), and adds the record to the portfolio's *Records pointed to*. Fill it as its team would; its WBS rows are written through its own tools. Then return to the portfolio's record.
+It writes the project's record in its own `Sprints/`, with the project's own copy of this tool when it has one and its location is trusted (otherwise refused, and its team writes it), and adds the record to the portfolio's *Records pointed to*. Fill it as its team would; its WBS rows are written through its own tools, and the portfolio's copy refuses to write them (`wbs-manager`). **A write its own tools can't make here is held, not made:**
+
+```bash
+python <sr> hold - "<label>" --portfolio <name> --member P.12 --write "wbs.py set ... --status Done"
+```
+
+It goes in the portfolio's record under *Noticed*, routed to the project's own tools; mark it *Landed* once they have made it. Then return to the portfolio's record.
 
 ## After the commitment
 

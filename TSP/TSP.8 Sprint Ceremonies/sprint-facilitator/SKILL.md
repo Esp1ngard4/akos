@@ -26,7 +26,7 @@ If `wbs-manager` is missing, say so and stop: there is nothing to run the sprint
 | Path | Role |
 |---|---|
 | `<records>/<sprint ID>.md` | **The sprint's record.** One per sprint: `Planning`, `Review`, `Retrospective`, then the living `Noticed` and `Next sprint - draft` |
-| `scripts/sprint_record.py` | Writes the record and reads it back: `plan`, `review`, `retro`, `status`, and for a portfolio `plan-member` and `rank`. Never write those blocks by hand |
+| `scripts/sprint_record.py` | Writes the record and reads it back: `plan`, `review`, `retro`, `status`, and for a portfolio `plan-member`, `rank` and `hold`. Never write those blocks by hand |
 | `references/record-layout.md` | The record's sections and the script's refusals |
 | `references/portfolio-planning.md` | Planning a portfolio: the members that plan themselves or are watched, each person's one availability, the goals counted once |
 | The agile-conventions file | The sprint calendar (`meta.kind` `agile-conventions`), written by `wbs.py sprints seed`. Pass it as `--calendar` |

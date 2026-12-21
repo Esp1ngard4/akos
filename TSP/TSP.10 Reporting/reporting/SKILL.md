@@ -29,6 +29,8 @@ A project folder is any folder holding the project's WBS register and, optionall
 
 Pass every project the sprint spans to `sprint`, or the portfolio that planned it (`--portfolio`, from the Project Register of `project-portfolio-manager`: the run opens with how many registers it read and names any it did not); it refuses a sprint not yet planned, since nothing is committed. Without `--records`, `status` cannot read the sprint's capacity or confidence, and says less about Resources and Mood.
 
+**Which step read the figures.** Through `--portfolio`, the sprint update reads the last sprint's figures with `wbs.py metrics --portfolio`, so a trusted project's own tool reads its register (`wbs-manager`); the record keeps `read_by` per project, and the page says which were read through their own tools.
+
 The sprint records must carry structured goals (goal IDs, *Done when*, an `Area` and `Goal` column on committed items), which `sprint_record.py plan` writes. A record from before that reads as unstructured, and its goals are left out rather than guessed.
 
 ## The release plan

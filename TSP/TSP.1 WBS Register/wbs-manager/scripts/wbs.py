@@ -54,6 +54,7 @@ import glob
 import json
 import os
 import re
+import subprocess
 import sys
 from datetime import date, timedelta
 
@@ -837,6 +838,34 @@ def with_portfolio(args, paths, sprint=None, json_out=False, own=False):
     return out
 
 
+def own_metrics(tool, path, sprint):
+    """One register's sprint figures from its project's own copy of this tool,
+    or None when that copy can't be run or answers in a shape not known here."""
+    try:
+        out = subprocess.run([sys.executable, tool, "metrics", path, "--sprint", sprint, "--json"],
+                             capture_output=True, text=True, encoding="utf-8",
+                             env=dict(os.environ, PYTHONIOENCODING="utf-8"), timeout=120)
+        part = json.loads(out.stdout[out.stdout.index("{"):])
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+    part = part.get("total", part)
+    return part if all(k in part for k in ("committed", "delivered", "carryover", "cycle_time")) else None
+
+
+def written_elsewhere(register):
+    """Why this copy must not write the register, or None. A register is
+    written only by the tools installed with it: when its project has its own
+    copy of this tool, that copy writes it. Without project-portfolio-manager
+    beside this tool, or a Project Register, nothing is checked."""
+    if not sibling("project-portfolio-manager"):
+        return None
+    try:
+        PF = portfolio_module()
+    except (ImportError, SystemExit):
+        return None
+    return PF.written_elsewhere(register, __file__, sys.argv[1:])
+
+
 def portfolio_flags(sub):
     sub.add_argument("--portfolio", metavar="NAME",
                      help="run on the portfolio's planned-here members (project-portfolio-manager), "
@@ -1048,6 +1077,9 @@ def pull_in_gate(data, row, edit, log):
 
 
 def finish(args, data, note):
+    elsewhere = written_elsewhere(args.register)
+    if elsewhere:
+        sys.exit(elsewhere)
     print(note)
     if getattr(args, "dry_run", False):
         print("\n  dry run - nothing written.")
@@ -3575,11 +3607,26 @@ def cmd_metrics(args):
     rather than to any one register - so the totals are what a close-out
     actually needs, with the per-project split kept visible underneath.
     """
-    args.register = with_portfolio(args, args.register, args.sprint, args.json)
+    args.register = with_portfolio(args, args.register, args.sprint, args.json, own=True)
     if not args.register:
         sys.exit("Pass the registers, or --portfolio <name>.")
     parts, windows = [], {}
+    reads = getattr(args, "_reads", {})
     for path in args.register:
+        # Read in three steps: the project's own tool where it is trusted, then
+        # this reader for a format it knows, else not read.
+        r = reads.get(os.path.normcase(os.path.realpath(path))) or {}
+        if r.get("step") == "own tool" and os.path.normcase(os.path.realpath(r["tool"])) != \
+                os.path.normcase(os.path.realpath(__file__)):
+            part = own_metrics(r["tool"], path, args.sprint)
+            if part is not None:
+                part["read_by"] = "own tool"
+                parts.append(part)
+                continue
+            if r.get("format", 1) > R.FORMAT_VERSION:
+                print("  not read: %s - its own tool could not run, and its format is newer than this "
+                      "reader's" % path, file=sys.stderr if args.json else sys.stdout)
+                continue
         data = R.load(path)
         known = {s.get("Sprint"): (s.get("Starts"), s.get("Ends"))
                  for s in data.get(SPRINTS) or []}
@@ -3589,7 +3636,11 @@ def cmd_metrics(args):
                      % (args.sprint, scope, ", ".join(sorted(known)) or "(none)"))
         if args.sprint in known:
             windows[scope] = known[args.sprint]
-        parts.append(sprint_metrics(data, args.sprint))
+        part = sprint_metrics(data, args.sprint)
+        part["read_by"] = "portfolio reader" if getattr(args, "portfolio", None) else "this tool"
+        parts.append(part)
+    if not parts:
+        sys.exit("No register could be read for %s." % args.sprint)
 
     # Two registers can hold the same sprint ID over different dates if their
     # calendars were seeded from different anchors. Adding those together
@@ -3616,6 +3667,9 @@ def cmd_metrics(args):
               % (args.sprint, len(parts), ", ".join(m["parts"])))
     else:
         print("Sprint %s\n" % args.sprint)
+    own_read = [p_["scope"] for p_ in parts if p_.get("read_by") == "own tool"]
+    if own_read:
+        print("  Read by          its own tool: %s; the rest by this reader\n" % ", ".join(own_read))
     if not (c["n"] or dl["n"] or p["n"]):
         print("  Nothing references this sprint yet - no row names it as planned, "
               "added or ended.")
@@ -4123,6 +4177,9 @@ def cmd_sprints_extend(args):
         incoming = {r["Sprint"]: r for r in conv["sprints"]}
         for reg in plan[source]:
             label = os.path.relpath(reg, root)
+            if written_elsewhere(reg):
+                print("  %s: written by its own tools - not written here" % label)
+                continue
             data = R.load(reg)
             have = {r.get("Sprint") for r in data.get(SPRINTS) or []}
             new = [incoming[k] for k in sorted(incoming, key=lambda k: incoming[k]["Starts"]) if k not in have]
@@ -4169,6 +4226,9 @@ def extend_portfolio(args):
             R.save(source, conv)
         incoming = {r["Sprint"]: r for r in conv["sprints"]}
         for reg in plan[source]:
+            if written_elsewhere(reg):
+                print("  %s: written by its own tools - not written here" % reg)
+                continue
             data = R.load(reg)
             have = {r.get("Sprint") for r in data.get(SPRINTS) or []}
             new = [incoming[k] for k in sorted(incoming, key=lambda k: incoming[k]["Starts"]) if k not in have]

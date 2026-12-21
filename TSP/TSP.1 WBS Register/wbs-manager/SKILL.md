@@ -53,7 +53,9 @@ This skill reads two things from them: a row's specification, found by the `ID <
 
 ## Register Schema
 
-A register is one JSON file: a `meta` envelope plus named collections of rows. `registry.py` owns the envelope and is shared with the other register tools here.
+A register is one JSON file: a `meta` envelope plus named collections of rows. `registry.py` owns the envelope and is shared with the other register tools here: **every tool keeps a copy, and the copies are one file**, so a change to it is made here and copied to each (`project-portfolio-manager`'s smoke test fails when they differ). `meta.version` is the format a register was written in; `registry.py` refuses to read or save one newer than its `FORMAT_VERSION` (`NewerFormat`, a `SystemExit`), rather than guess at fields it doesn't know.
+
+**A register is written only by the tools installed with it.** When the Project Register says a project has tools of its own (`Tools`) that include a `wbs.py`, this copy refuses every write to that project's register, naming the copy that writes it and how to hold the write in the portfolio's record instead (`sprint_record.py hold`). That copy writes it; a project with no tools of its own is written by this one. The Project Register is `AKOS_PROJECT_REGISTER`, else the nearest at or above the register (`project-portfolio-manager`, *Through a project's own tools*).
 
 ```json
 {
@@ -683,6 +685,8 @@ python <skill-path>/scripts/wbs.py metrics --sprint S26.Q3.5 --portfolio Deliver
 ```
 
 **`--portfolio <name>`** reads the portfolio's planned-here members' registers from the Project Register (`project-portfolio-manager`), as well as any registers passed. It is taken by `metrics`, `people`, `closeouts`, `deliverables`, `check` (each register in turn), `pullins` and `sprints extend`, and **the run opens with how many registers it read** (*read 8 of 8 WBS registers*), naming any member it could not reach and why, and carrying on without it. Prefer it to a hand-passed list: a list that misses a register gives figures that look whole. The Project Register is `--project-register`, else `AKOS_PROJECT_REGISTER`, else the nearest at or above the current folder.
+
+**Through a portfolio, `metrics` reads each register in three steps:** the project's own copy of this tool (its `metrics --json`), where it has one and its location is `Trusted`; else this copy, for a format it knows; else not read, and named. Each project's figures carry `read_by` (`own tool`, `portfolio reader`) in `--json`, and the text says which projects were read through their own tool. The other commands read with this copy, for a known format.
 
 Totals come first, with a per-project split underneath — capacity belongs to the person, not to any one register. Three details make that safe: **item IDs are qualified by scope** (`Atlas#4`), since an ID is unique within a register and not across them; **a combined median is computed from the raw spans**, never by averaging medians; and **registers whose calendars disagree about the sprint are refused**, because the same ID over different dates describes a sprint that never happened. That last check is only possible — and only necessary — because projects share one cadence.
 

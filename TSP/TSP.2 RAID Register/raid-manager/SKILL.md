@@ -131,6 +131,8 @@ Set it at a review, for Risks and Issues. An open risk or issue with none shows 
 
 ## Core operations
 
+**A register is written by the copy installed with it.** When the Project Register says a project has tools of its own (`Tools`) that include a `raid.py`, this copy refuses every write to that project's register, naming the copy that writes it and how to hold the write in the portfolio's record instead (`sprint_record.py hold`). That copy writes it; a project with no tools of its own is written by this one. The Project Register is `AKOS_PROJECT_REGISTER`, else the nearest at or above the register (`project-portfolio-manager`, *Through a project's own tools*).
+
 ### 1. Log an update
 
 The most common operation. A plain progress note:

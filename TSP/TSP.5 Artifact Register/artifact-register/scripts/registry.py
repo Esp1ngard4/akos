@@ -37,6 +37,12 @@ is written, and the writer reloads and makes its change again. The whole file
 is fingerprinted, not `values_hash`, because a change to `meta` alone is still
 someone's change.
 
+`meta.version` is the format the register was written in. A reader compares
+it with its own `FORMAT_VERSION` and refuses a newer one rather than guess at
+fields it does not know: the register is then read by the tools installed
+with it, or named as not read. Every tool keeps its own copy of this module,
+and the copies are kept identical, so the check is the same everywhere.
+
 This module is intentionally standard-library only, so a tool that uses it has
 no install step at all.
 """
@@ -47,6 +53,22 @@ import json
 import os
 
 FORMAT_VERSION = 1
+
+class NewerFormat(SystemExit):
+    """A register written by a newer tool than this reader.
+
+    A SystemExit, so a tool that cannot read it stops with the message; a
+    reader that can carry on without it (a portfolio reading many registers)
+    catches this and names it as not read."""
+
+
+def format_of(data):
+    """The format a register was written in; one where it says none."""
+    try:
+        return int(data.get("meta", {}).get("version", 1))
+    except (TypeError, ValueError):
+        return 1
+
 
 # What each loaded register looked like on disk: id(data) -> (data, path,
 # fingerprint). Holding `data` keeps its id from being reused by another object.
@@ -67,6 +89,9 @@ def load(path):
         raise SystemExit("%s is not valid JSON: %s" % (path, exc))
     if "meta" not in data:
         raise SystemExit("%s has no 'meta' block - is it a register?" % path)
+    if format_of(data) > FORMAT_VERSION:
+        raise NewerFormat("%s was written by a newer tool (format %d; this one reads up to %d). Not read: "
+                          "use the tools installed with it." % (path, format_of(data), FORMAT_VERSION))
     _LOADED[id(data)] = (data, os.path.abspath(path), _fingerprint(raw))
     return data
 
@@ -80,6 +105,9 @@ def save(path, data, touch=True, force=False):
     register built in memory rather than loaded is not checked.
     """
     target = os.path.abspath(path)
+    if format_of(data) > FORMAT_VERSION:
+        raise NewerFormat("%s is format %d, newer than this tool's %d: nothing was saved, since writing it "
+                          "here would drop what this tool does not know." % (path, format_of(data), FORMAT_VERSION))
     seen = _LOADED.get(id(data))
     if (not force and seen and seen[0] is data and seen[1] == target
             and os.path.exists(path)):

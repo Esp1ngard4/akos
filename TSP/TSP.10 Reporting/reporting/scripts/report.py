@@ -748,6 +748,16 @@ def people_view(wbss, records, sprint, prev, before=None, codes=None):
             "shares": {"this": bool(alloc_this), "last": bool(alloc_last)}}
 
 
+def read_by_html(read_by):
+    """Which step produced each project's figures: shown only when one was
+    read other than by this reader."""
+    own = sorted(k for k, v in (read_by or {}).items() if v == "own tool")
+    if not own:
+        return ""
+    return ("<p class=\"small muted\">The last sprint's figures for %s were read through %s own tools; "
+            "the rest by this report's reader.</p>" % (e(", ".join(own)), "its" if len(own) == 1 else "their"))
+
+
 def people_tab_html(pv):
     """The People tab: one card per person, then the project teams."""
     if not pv or not pv.get("people"):
@@ -1619,8 +1629,11 @@ def cmd_sprint(args):
     via = (["--portfolio", args.portfolio] + (["--project-register", args.project_register]
                                                 if args.project_register else [])
            if getattr(args, "portfolio", None) else [])
-    m_prev = run_json([wbs_py, "metrics"] + paths + via + ["--sprint", prev, "--json"])
-    m_prev = m_prev.get("total", m_prev)
+    # Through the portfolio, each register is read in its three steps (its own
+    # tool where trusted, this reader, or not read), and each figure keeps which.
+    m_raw = run_json([wbs_py, "metrics"] + paths + via + ["--sprint", prev, "--json"])
+    m_prev = m_raw.get("total", m_raw)
+    read_by = {x.get("scope"): x.get("read_by") for x in (m_raw.get("by_project") or [m_raw])}
     goals = run_json([SPRINT_RECORD, "goals", records, "--json"])
     by_sprint = {g["sprint"]: g for g in goals}
     g_prev, g_this = by_sprint.get(prev) or {"goals": []}, by_sprint.get(sprint) or {"goals": []}
@@ -1678,7 +1691,7 @@ def cmd_sprint(args):
            "show": show_of([c for f, w in zip(folders, wbss) for c in audiences(f, w.scope, "sprint-update").get("comms") or []]),
            "history": history, "carried": carried, "risks": risks,
            "board": sprint_board(wbss, sprint),
-           "summary": {"text": None, "confirmed_on": None}}
+           "summary": {"text": None, "confirmed_on": None}, "read_by": read_by}
     rec["facts"] = update_facts(last, this, committed, wbss, raid, risks, facts)
     # Who did the last sprint's work, in which roles, against the hours they
     # had: sprint-level, across every project the update spans.
@@ -3315,7 +3328,7 @@ def render_update(rec):
                                                " · shared version" if rec.get("audience") == "external" else "")
     overview = (summary_html(rec) + '<div class="grid2">' + last_html + this_html + "</div>"
                 + '<div style="height:14px"></div>' + projects + roadmap
-                + '<div class="grid2">' + history + risks_effort + "</div>")
+                + '<div class="grid2">' + history + risks_effort + "</div>" + read_by_html(rec.get("read_by")))
     board = board_html(rec.get("board"), rec["as_of"])
     people_tab = people_tab_html(rec.get("people_view")) if rec.get("audience") != "external" else ""
     tabs = [(k, label, html_) for k, label, html_ in (("board", "Sprint board", board), ("people", "People", people_tab))

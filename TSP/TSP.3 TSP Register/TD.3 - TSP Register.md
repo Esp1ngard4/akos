@@ -116,8 +116,8 @@ If the next-due dates are calculated, make sure something actually calculates th
 
 | Version | Date | Changes |
 |---|---|---|
+| v1.11 | 2026-12-21 | **`registry.py` refuses a newer format** (TD.1 v1.32): a register written by a newer tool is neither read nor saved (`NewerFormat`), rather than read with fields this copy does not know. |
 | v1.10 | 2026-11-11 | **`td-author` triggers on every tool-doc edit and keeps a rule in one place.** A fix to an existing SKILL.md did not trigger it, and nothing said a rule lives in one tool's documents, so the estimating rule ended up in three documents and not in the one that estimates. The description now triggers on any TD or SKILL.md change and before a rule is written; a new section, *A rule lives in one place*, names the owner as the tool where the thing is done; decision references are named as history; *Updating a tool* searches for other copies of a rule it states. |
 | v1.9 | 2026-10-29 | **A row names the catalogue tool it came from.** `Upstream` (`AKOS TSP.15`), set by `tsp.py register --upstream`, with `--doc-aux` for a tool registered with its TD. A project numbers its tools in its own order, since it may run tools the catalogue does not have, so the catalogue's number is kept beside its own rather than imposed on it. Raised by the starter pack's tool register. |
-| v1.8 | 2026-10-27 | **A new register says `In Progress`**, as this catalogue's own register and the method do; `create_tsp.py` wrote `In progress`, so rows copied from the catalogue failed the audit. |
 
 Earlier entries are not kept here. This repository is version-controlled, so the full history of this document is in its git log; a copy of the system kept outside version control should snapshot to `PreviousV/` instead, per `method/05-versioning-discipline.md`.

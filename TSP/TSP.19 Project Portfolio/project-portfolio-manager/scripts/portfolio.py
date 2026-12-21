@@ -159,8 +159,9 @@ def written_elsewhere(register_path, tool_file, argv, register=None):
     """Why the copy of a tool at `tool_file` must not write `register_path`, or
     None. A register is written only by the tools installed with it: when its
     project has its own copy of the tool, that copy writes it, and a write that
-    can't run there is held in the portfolio's record (sprint_record.py hold)."""
-    register = register or default_register()
+    can't run there is held in the portfolio's record (sprint_record.py hold).
+    The Project Register is the one named, else the nearest above the register."""
+    register = register or default_register(os.path.dirname(os.path.abspath(register_path)))
     if not register or not os.path.isfile(register):
         return None
     tool = os.path.basename(tool_file)
