@@ -314,6 +314,80 @@ def test_init(root, scratch):
     check("a ZIP download is told to clone, not shown a traceback", not ok and "git clone" in out and "Traceback" not in out, out[-300:])
 
 
+def test_portfolio_pack(root, scratch):
+    """The portfolio pack: a Project Register with one empty portfolio, its
+    calendar and records. Three new projects join it from folders that share no
+    parent, each with the portfolio's calendar and its row; with all three marks
+    in play, the portfolio's own copies show and check it."""
+    import datetime
+    import json
+    print("\ninstall.py init --pack portfolio, and projects joining it")
+    installer = os.path.join(root, "install.py")
+    pf = os.path.join(scratch, "pf-delivery")
+    today = datetime.date.today()
+    first = today - datetime.timedelta(days=today.weekday() + 7)
+    ok, out = run([installer, "init", pf, "--pack", "portfolio", "--name", "Delivery", "--first-day",
+                   first.isoformat(), "--catalogue", root, "--source", root], root)
+    if not check("init --pack portfolio runs on an empty folder", ok, out[-600:]):
+        return
+    mgmt = os.path.join(pf, "00. PortfolioMgm")
+    reg = os.path.join(mgmt, "Project Register Delivery.json")
+    conv = os.path.join(mgmt, "Agile Conventions Delivery.json")
+    data = json.load(io.open(reg, encoding="utf-8")) if os.path.isfile(reg) else {}
+    pfs = data.get("portfolios") or []
+    check("a Project Register with one empty portfolio, named by the install",
+          len(pfs) == 1 and pfs[0].get("Name") == "Delivery" and not pfs[0].get("Projects")
+          and not data.get("projects"), str(pfs))
+    check("...its sprint calendar and its records folder, beside the register",
+          os.path.isfile(conv) and pfs and pfs[0].get("Conventions") == "Agile Conventions Delivery.json"
+          and os.path.isdir(os.path.join(mgmt, pfs[0].get("Records") or "-")), str(pfs))
+
+    projects = {"Atlas": os.path.join(scratch, "pf-elsewhere", "atlas"),
+                "Borealis": os.path.join(scratch, "pf-other", "team", "borealis"),
+                "Cedar": os.path.join(scratch, "pf-third", "cedar")}
+    for name, folder in projects.items():
+        os.makedirs(os.path.dirname(folder), exist_ok=True)
+        ok, out = run([installer, "init", folder, "--name", name, "--portfolio", pf,
+                       "--catalogue", root, "--source", root], root)
+        check("init --pack project --portfolio joins %s" % name, ok and "joined PF.1 Delivery" in out, out[-600:])
+    lost = os.path.join(scratch, "pf-lost")
+    ok, out = run([installer, "init", lost, "--name", "Lost", "--portfolio", os.path.join(scratch, "pf-none"),
+                   "--catalogue", root, "--source", root], root)
+    check("joining a folder with no portfolio is refused, and nothing is made",
+          not ok and "No portfolio at" in out and not os.path.exists(lost), out[-400:])
+    sprints = [s["Sprint"] for s in json.load(io.open(conv, encoding="utf-8"))["sprints"]]
+    atlas = [os.path.join(dp, f) for dp, _, fs in os.walk(projects["Atlas"]) for f in fs]
+    wbs = [p for p in atlas if os.path.basename(p) == "WBS Atlas.json"]
+    got = [s["Sprint"] for s in json.load(io.open(wbs[0], encoding="utf-8"))["sprints"]] if wbs else []
+    check("a joined project takes the portfolio's calendar, and seeds none of its own",
+          got == sprints and not [p for p in atlas if os.path.basename(p).startswith("Agile Conventions")], str(got[:2]))
+    data = json.load(io.open(reg, encoding="utf-8"))
+    rows = {r["Name"]: r for r in data.get("projects") or []}
+    members = {m["Ref"]: m["Mark"] for m in data["portfolios"][0].get("Projects") or []}
+    check("...and its row is in the register, planned here",
+          set(rows) == set(projects) and set(members.values()) == {"planned here"}
+          and all(not os.path.isabs(r["Folder"]) for r in rows.values()), str(rows))
+
+    # All three marks, from the next sprint, through the portfolio's own copies
+    skills = os.path.join(mgmt, ".agents", "skills")
+    prj = os.path.join(skills, "project-portfolio-manager", "scripts", "prj.py")
+    pfpy = os.path.join(skills, "project-portfolio-manager", "scripts", "portfolio.py")
+    run([os.path.join(skills, "wbs-manager", "scripts", "wbs.py"), "sprints", "extend", "--year",
+         str(today.year + 1), "--portfolio", "Delivery"], mgmt)
+    calendar = json.load(io.open(conv, encoding="utf-8"))["sprints"]
+    nxt = next(s["Sprint"] for s in calendar if s["Starts"] > today.isoformat())
+    for name, mark in (("Borealis", "plans itself"), ("Cedar", "watched")):
+        run([prj, "portfolio", "member", reg, "--portfolio", "Delivery", "--ref", "P.%s" % rows[name]["ID"],
+             "--mark", mark, "--since", nxt, "--reason", "smoke"], mgmt)
+    run([prj, "portfolio", "set", reg, "--portfolio", "Delivery", "--members", "Ana", "--reason", "smoke"], mgmt)
+    ok, out = run([pfpy, "show", "Delivery", "--sprint", nxt], mgmt)
+    check("show reads all three, one per mark, from folders that share no parent",
+          ok and "read 3 of 3 WBS registers" in out and all(m in out for m in ("planned here", "plans itself", "watched")),
+          out[-800:])
+    ok, out = run([pfpy, "check", "Delivery", "--sprint", nxt], mgmt)
+    check("...and check passes", ok and " 0 error(s)" in out, out[-800:])
+
+
 def test_upstream(root, scratch):
     """status --upstream: which installed tools the catalogue has changed since."""
     print("\ninstall.py status --upstream")
@@ -3867,6 +3941,7 @@ def main():
         test_installer(root, scratch)
         test_init(root, scratch)
         test_foundation(root, scratch)
+        test_portfolio_pack(root, scratch)
         test_upstream(root, scratch)
         test_reconciliation(root, scratch)
         test_register_root(root, scratch)
@@ -3916,7 +3991,7 @@ def main():
             for f in failures:
                 print("  - %s" % f)
             return 1
-        print("All checks passed (%d tools, plus the installer, init, the foundation pack and status --upstream, the "
+        print("All checks passed (%d tools, plus the installer, init, the foundation pack, the portfolio pack and status --upstream, the "
               "reconciliation case, the catalogue, the shared modules, effort "
               "and splits, the "
               "concurrent-save check, the Execution layout, the readable card, the "

@@ -1,0 +1,35 @@
+{
+  "pack": "portfolio",
+  "description": "A portfolio run on AKOS: several projects planned and reported together, in one sitting. It holds the Project Register with one empty portfolio, the portfolio's sprint calendar, its sprint records and the sprint updates across its projects, with the skills to plan, close and report a sprint over all of them. Each project keeps its own folder, wherever it is; a new one joins with init --pack project --portfolio <this folder>.",
+  "skills": ["project-portfolio-manager", "wbs-manager", "raid-manager", "stakeholder-manager", "sprint-facilitator",
+             "sprint-planning-precheck", "reporting", "artifact-register", "tsp-manager", "td-author"],
+  "tool_docs": ["TSP.4"],
+  "top": [
+    ["PortfolioMgm", "The portfolio: the Project Register, the sprint calendar, the records and the reports; every skill, for whoever runs the portfolio", null],
+    ["Workspaces", "Editor workspaces: the portfolio manager's opens the portfolio and its management folder, where the skills load", null]
+  ],
+  "planning": "PortfolioMgm",
+  "register": {"folder": "Artifact Register", "file": "Artifact Register {name}.json"},
+  "folders": [
+    ["TSP", "The tool register: every tool the portfolio runs on, and each tool's TD", null],
+    ["Sprints", "The portfolio's sprint records, one per sprint, pointing to the records of projects that plan themselves", null],
+    ["Reports", "The sprint updates across the portfolio's projects, generated from the records", null]
+  ],
+  "tools": {"folder": "TSP", "file": "TSP Register {name}.json", "upstream": "AKOS"},
+  "steps": [
+    ["project-portfolio-manager", "create_prj.py", ["{planning}/Project Register {name}.json", "--scope", "{name}"], "the Project Register"],
+    ["wbs-manager", "wbs.py", ["sprints", "seed", "{planning}/Agile Conventions {name}.json", "--scope", "{name}", "--year", "{year}",
+                               "--anchor", "{first_day}", "--length", "{days}"], "the portfolio's sprint calendar"],
+    ["project-portfolio-manager", "prj.py", ["portfolio", "add", "{planning}/Project Register {name}.json", "{name}",
+                                             "--conventions", "{planning}/Agile Conventions {name}.json", "--records", "{Sprints}",
+                                             "--reason", "installed with the portfolio pack"], "the portfolio, empty"]
+  ],
+  "workspaces": {
+    "Portfolio manager": ["@root", "PortfolioMgm"]
+  },
+  "next": [
+    "Add the projects this portfolio plans: a new one with init --pack project --portfolio <this folder>, a running one with prj.py add and portfolio member.",
+    "Name who runs the portfolio and who can read it: prj.py portfolio set --owner, --members.",
+    "Let's run sprint planning for the portfolio."
+  ]
+}

@@ -35,6 +35,7 @@ that adopts one (the foundation pack), which creates only what is missing.
 import argparse
 import datetime as dt
 import hashlib
+import importlib.util
 import io
 import json
 import os
@@ -687,12 +688,91 @@ def installed_parts(project):
     return set(k for path in find_locks(project) for k in read_lock(path).get("parts", {}))
 
 
+def portfolio_to_join(folder, name=None):
+    """What a new project joins, settled before anything is made: the portfolio
+    install's own copy of project-portfolio-manager, its Project Register, the
+    portfolio and its sprint calendar. A register is written only by the tools
+    installed with it, so the join runs the portfolio's copy, not the catalogue's."""
+    folder = os.path.abspath(folder)
+    if not os.path.isdir(folder):
+        sys.exit("No portfolio at %s: install one first with init --pack portfolio." % folder)
+    scripts = None
+    for dp, dirs, files in os.walk(folder):
+        dirs[:] = sorted(d for d in dirs if d not in WALK_SKIP)
+        if "prj.py" in files and "portfolio.py" in files:
+            scripts = dp
+            break
+    if not scripts:
+        sys.exit("%s has no project-portfolio-manager installed: is it a portfolio, installed with "
+                 "init --pack portfolio?" % folder)
+    spec = importlib.util.spec_from_file_location("akos_portfolio", os.path.join(scripts, "portfolio.py"))
+    PF = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(PF)
+    registers = [os.path.join(dp, f) for dp, dirs, files in os.walk(folder)
+                 for f in files if f.lower().endswith(".json") and "project register" in f.lower()
+                 and not set(dp.split(os.sep)) & WALK_SKIP and PF._is_register(os.path.join(dp, f))]
+    if len(registers) != 1:
+        sys.exit("%s holds %s Project Registers: join a portfolio installed with init --pack portfolio, "
+                 "which holds one." % (folder, len(registers) or "no"))
+    data, register = PF.load(registers[0])
+    pfs = data.get("portfolios") or []
+    if name:
+        pf = PF.find(data, name)
+    elif len(pfs) == 1:
+        pf = pfs[0]
+    else:
+        sys.exit("%s holds %s: name the one to join with --portfolio-name."
+                 % (registers[0], ", ".join(PF.label(p) for p in pfs) or "no portfolio"))
+    calendar = PF.rel_path(register, pf.get("Conventions"))
+    if not calendar or not os.path.isfile(calendar):
+        sys.exit("%s has no sprint calendar to take (Conventions): set one with prj.py portfolio set --conventions."
+                 % PF.label(pf))
+    with io.open(calendar, encoding="utf-8") as fh:
+        sprints = json.load(fh).get("sprints") or []
+    today = dt.date.today().isoformat()
+    since = next((s["Sprint"] for s in sprints if s.get("Starts", "") <= today <= s.get("Ends", "")), None) or \
+        next((s["Sprint"] for s in sprints if s.get("Starts", "") > today), "start")
+    return {"PF": PF, "prj": os.path.join(scripts, "prj.py"), "register": register, "data": data,
+            "name": pf.get("Name"), "label": PF.label(pf), "calendar": calendar, "since": since}
+
+
+def join_portfolio(join, project, name):
+    """The new project's row in the portfolio's Project Register, planned here
+    from the sprint running today (else the next)."""
+    PF = join["PF"]
+    try:
+        folder = os.path.relpath(project, PF.map_root(join["data"], join["register"])).replace(os.sep, "/")
+    except ValueError:                                  # another drive
+        folder = project.replace(os.sep, "/")
+    env = dict(os.environ, PYTHONIOENCODING="utf-8")
+    env.pop("AKOS_PROJECT_REGISTER", None)
+    run = lambda argv: subprocess.run([sys.executable, join["prj"]] + argv, capture_output=True, text=True,
+                                      encoding="utf-8", env=env)
+    p = run(["add", join["register"], name, "--folder", folder,
+             "--reason", "a new project, joining %s at init" % join["label"]])
+    if p.returncode != 0:
+        sys.exit("The project is set up, but its row could not be added to %s:\n%s" % (join["register"], p.stdout + p.stderr))
+    with io.open(join["register"], encoding="utf-8") as fh:
+        rows = [r for r in json.load(fh).get("projects") or [] if r.get("Folder") == folder]
+    ref = "P.%s" % max(r["ID"] for r in rows)
+    p = run(["portfolio", "member", join["register"], "--portfolio", join["name"], "--ref", ref,
+             "--mark", "planned here", "--since", join["since"], "--reason", "joined at init"])
+    if p.returncode != 0:
+        sys.exit("%s is in the Project Register, but could not join %s:\n%s" % (ref, join["label"], p.stdout + p.stderr))
+    return ref
+
+
 def cmd_init(args):
     require_clone(args.catalogue)
     pack = read_pack(args.catalogue, args.pack)
     project = os.path.abspath(args.project)
     if os.path.abspath(args.catalogue) == project:
         sys.exit("Refusing to start a project inside the catalogue itself. Pass a folder of your own.")
+    join = None
+    if getattr(args, "portfolio", None):
+        if "own calendar" not in [s[4] for s in pack.get("steps", []) if len(s) > 4]:
+            sys.exit("The %s pack does not start a project that can join a portfolio." % args.pack)
+        join = portfolio_to_join(args.portfolio, getattr(args, "portfolio_name", None))
     os.makedirs(project, exist_ok=True)
     if pack.get("adopt"):
         return adopt(args, pack, project)
@@ -789,10 +869,14 @@ def cmd_init(args):
     count = register_all(project, args.catalogue, tools["upstream"], register)
     print("  tool register: %d tools, each in its folder with its TD and its lock, numbered by the project" % count)
 
-    execution = os.path.basename(found[pack["execution"]])
+    execution = os.path.basename(found[pack["execution"]]) if pack.get("execution") else ""
     values = dict(found, name=args.name, planning=planning, execution=execution, first_day=first.isoformat(),
                   year=str(first.year), days=str(args.sprint_days))
+    if "WBS" in found:
+        values["calendar"] = join["calendar"] if join else os.path.join(found["WBS"], "Agile Conventions %s.json" % args.name)
     for step in pack["steps"]:
+        if join and len(step) > 4 and step[4] == "own calendar":
+            continue
         skill, script, argv = step[:3]
         run_skill(skills(skill), skill, script, [a.format(**values) for a in argv], project)
         print("  %s: %s" % (skill, step[3] if len(step) > 3 else script))
@@ -825,13 +909,18 @@ def cmd_init(args):
             json.dump({"folders": folders, "settings": {}}, fh, indent=2)
             fh.write("\n")
 
-    print("\n%s is set up: %d tools, %d skills in %s%s, sprints of %d days from %s, and its guide in %s."
+    if join:
+        ref = join_portfolio(join, project, args.name)
+        print("  joined %s as %s, planned here from %s, on its sprint calendar" % (join["label"], ref, join["since"]))
+    print("\n%s is set up: %d tools, %d skills in %s%s, %s%s."
           % (args.name, count, len(pack["skills"]), os.path.basename(planning),
-             " and %d at the root, for the team" % len(team) if team else "", args.sprint_days, first.isoformat(),
-             os.path.relpath(found.get("Onboarding", planning), project)))
-    if ws_dir:
+             " and %d at the root, for the team" % len(team) if team else "",
+             "on %s's sprint calendar" % join["label"] if join
+             else "sprints of %d days from %s" % (args.sprint_days, first.isoformat()),
+             ", and its guide in %s" % os.path.relpath(found["Onboarding"], project) if "Onboarding" in found else ""))
+    if ws_dir and pack.get("workspaces"):
         print("Open %s with your agent, so the skills load." %
-              os.path.relpath(os.path.join(ws_dir, "Product manager.code-workspace"), project))
+              os.path.relpath(os.path.join(ws_dir, "%s.code-workspace" % next(iter(pack["workspaces"]))), project))
     print("Commit everything, then say to your agent:")
     for line in pack.get("next", []):
         print("  \"%s\"" % line)
@@ -1358,6 +1447,10 @@ def main():
     p.add_argument("--name", required=True, help="the project's name, e.g. \"Atlas\"")
     p.add_argument("--sprint-days", type=int, default=14, help="sprint length in days (default: 14)")
     p.add_argument("--first-day", metavar="YYYY-MM-DD", help="the first sprint's first day (default: next Monday)")
+    p.add_argument("--portfolio", metavar="FOLDER",
+                   help="a portfolio installed with --pack portfolio, for the new project to join: it takes the "
+                        "portfolio's sprint calendar, and its row goes in the portfolio's Project Register")
+    p.add_argument("--portfolio-name", help="which portfolio, when the folder's register holds more than one")
     p.add_argument("--dest", default=DEFAULT_DEST, help="skills directory (default: %s)" % DEFAULT_DEST)
     p.add_argument("--catalogue", default=CATALOGUE)
     p.add_argument("--source", help="URL to record (default: the catalogue's origin)")

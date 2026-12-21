@@ -52,7 +52,7 @@ A project row: `ID`, `Name`, `Status`, `Primary Area`, `Other Areas` (list), `Ou
 
 ## Portfolios
 
-A portfolio is a selection over the register's projects, planned and reported together: a department's, a client's, a team's. **One register holds any number of them; a portfolio never keeps a list of its own**, so nothing is copied and nothing drifts. Commands take its name (`--portfolio Delivery`), unique in the register, or `PF.<n>`.
+A portfolio is a selection over the register's projects, planned and reported together: a department's, a client's, a team's. It is installed with the installer's portfolio pack (`install.py init <folder> --pack portfolio --name <name>`): the register with one empty portfolio, its calendar and records. **One register holds any number of them; a portfolio never keeps a list of its own**, so nothing is copied and nothing drifts. Commands take its name (`--portfolio Delivery`), unique in the register, or `PF.<n>`.
 
 A portfolio row: `ID`, `Name`, `Owner` (who runs its ceremonies), `Members` (who can read it), `Goal levels` (`portfolio`, `project` or `both`), `Conventions` (the agile conventions file giving its sprint calendar) and `Records` (its sprint records folder), both relative to the register; `Projects`, a list of `{Ref, Mark, Since}`; and `Log`, every change dated with its reason.
 
@@ -142,7 +142,7 @@ python <skill>/scripts/prj.py log-review <reg> --id 12 --type quick|full --note 
 
 1. `prj.py list <reg> --status all` and check it isn't already there under another name.
 2. Ask for its area and the outcome in one sentence if the user hasn't given them.
-3. With the user's yes, create the project: `python install.py init "<folder>" --name "<Name>"` sets up its folders and tools.
+3. With the user's yes, create the project: `python install.py init "<folder>" --name "<Name>"` sets up its folders and tools. With `--portfolio "<portfolio folder>"` it joins the portfolio: it takes the portfolio's sprint calendar, and its row is added, planned here; step 4 then only fills in the row (`prj.py set`).
 4. `prj.py add <reg> "<Name>" --primary-area "<area>" --outcome "..." --folder "<folder>" [--task-project "<its task project>"] --reason "..."` — it prints the new number. Then add it to the portfolio that plans it: `prj.py portfolio member <reg> --portfolio <name> --ref P.<ID> --reason "..."`.
 5. Write the Project Brief through `project-definition-manager`. Its outcome sentence and *Serves* are the ones step 4 recorded, so the register's copies agree from the start.
 

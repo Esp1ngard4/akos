@@ -97,6 +97,12 @@ python akos/install.py init <your-repo> --pack foundation --name "<project>"
 python akos/install.py add wbs-manager --into <your-repo>
 ```
 
+**Several projects planned together** get a portfolio, installed in a folder of its own; a new project joins it at its install, on the portfolio's sprint calendar:
+```bash
+python akos/install.py init my-portfolio --pack portfolio --name "Delivery"
+python akos/install.py init my-project --name "My project" --portfolio my-portfolio
+```
+
 Each tool gets a folder in the project's `TSP` folder, with its design document and its lock. Either way, commit `.agents/skills/`
 and the `TSP` folder together, so everyone who clones gets the same tools. Later, `git pull` the clone and
 `python akos/install.py status --upstream --project <your-repo> --source akos` says which of them have a newer version, with the `update` line for each. GitHub Copilot, Codex and Cursor read `.agents/skills/`; for Claude Code add

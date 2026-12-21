@@ -31,8 +31,8 @@
   "steps": [
     ["wbs-manager", "create_wbs.py", ["{WBS}/WBS {name}.json", "{name}", "--execution", "../../{execution}"], "the backlog"],
     ["wbs-manager", "wbs.py", ["sprints", "seed", "{WBS}/Agile Conventions {name}.json", "--scope", "{name}", "--year", "{year}",
-                               "--anchor", "{first_day}", "--length", "{days}"], "the sprint calendar"],
-    ["wbs-manager", "wbs.py", ["sprints", "import", "{WBS}/WBS {name}.json", "--from", "{WBS}/Agile Conventions {name}.json"], "the calendar, into the backlog"],
+                               "--anchor", "{first_day}", "--length", "{days}"], "the sprint calendar", "own calendar"],
+    ["wbs-manager", "wbs.py", ["sprints", "import", "{WBS}/WBS {name}.json", "--from", "{calendar}"], "the calendar, into the backlog"],
     ["raid-manager", "create_raid.py", ["{RAID}/RAID {name}.json", "{name}"], "the RAID"],
     ["stakeholder-manager", "create_stk.py", ["{Stakeholder Mgm}", "--scope", "{name}"], "the stakeholder register, in the confidential folder"],
     ["project-definition-manager", "brief.py", ["new", "{planning}", "--title", "{name}"], "the brief, from its template"],

@@ -238,4 +238,6 @@ and leave rows pointing at nothing.
 | v1.9 | 2026-11-04 | **`repad` renames only the register's own artifacts, by their chain.** It scanned the whole scope, so a managed folder's own numbering was repadded wherever a number matched a register ID. An artifact off its chain is reported, not renamed. |
 | v1.8 | 2026-11-03 | **A register records its root, and an artifact is found by its chain.** `meta.settings.root`, relative to the register, written by `create` (`--root` for a planned layout, which `install.py init` passes) and set by `artifact.py root`, which checks the register leads back to itself. `artifact.py path` resolves a row. `--root` is optional everywhere. `rename`, `move` and `retire` find by the chain instead of the shallowest prefix, which could reach a managed folder's own `NN.`; the scan stays as a fallback. A bug fixed: `move` of the register's own folder saved to the old path. TSP.13's lookup reads the root and climbs only without one. |
 
+Earlier entries are not kept here. This repository is version-controlled, so the full history of this document is in its git log; a copy of the system kept outside version control should snapshot to `PreviousV/` instead, per `method/05-versioning-discipline.md`.
+
 Earlier versions are in this file's git history.

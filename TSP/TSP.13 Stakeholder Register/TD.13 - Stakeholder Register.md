@@ -127,4 +127,6 @@ Nothing is sent by this tool, and no external service is read: addresses come fr
 | v1.9 | 2026-11-06 | **A communication says how its report is drawn.** A `View` field, `roadmap` (default), `calendar` or `both`, set with `stk.py set --view`: the reporting tool draws the communication's report as month columns, as a calendar of bars by project and category, or both. The focus decides what is told, the View how. Register change: one optional field. |
 | v1.8 | 2026-11-06 | **A content sending points to the piece; it copies nothing.** A piece already lives in its own folder in the content system, so copying its text into `Comms` made a second copy that would drift. `done --piece` now writes only the sending's `Sent.md`, with the link and a pointer to the piece's folder, and the dashboard links it. Reports and emails keep their copies in `Comms`, having no other home. |
 
+Earlier entries are not kept here. This repository is version-controlled, so the full history of this document is in its git log; a copy of the system kept outside version control should snapshot to `PreviousV/` instead, per `method/05-versioning-discipline.md`.
+
 Earlier versions are in this file's git history.
