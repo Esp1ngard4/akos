@@ -258,12 +258,17 @@ def record_facts(records, sprint):
     """Capacity (in total and per person), fist of five and committed hours
     per area, from the sprint record's planning block. Empty facts when there are no records to read."""
     path = os.path.join(records, sprint + ".md") if records else ""
-    facts = {"available": None, "planned": None, "people": {}, "mood": None, "area": {}}
+    facts = {"available": None, "planned": None, "people": {}, "mood": None, "area": {},
+             "projects": [], "allocation": {}, "over": [], "format": 1}
     if not path or not os.path.exists(path):
         return facts
     text = io.open(path, encoding="utf-8").read()
     planning = F91.block(text, "Planning") or ""
     facts.update(F91.capacity(planning))
+    # Format 2: what each project gets of each person's one availability, and
+    # anyone allocated over it.
+    facts["format"] = F91.record_format(text)[1]
+    facts["allocation"], facts["over"] = (F91.allocation(facts) if facts.get("projects") else ({}, []))
     _, fist = F91.table(planning, "Fist of five")
     scores = [float(r["Score (1-5)"]) for r in fist
               if re.match(r"^\d(\.\d+)?$", r.get("Score (1-5)", ""))]
@@ -586,6 +591,214 @@ def people_project(wbs, sprint):
     f["colours"] = WBS.role_colours([wbs.data])
     f["lines"] = [WBS.person_line(p, leverage=False) for p in f["people"]]
     return f
+
+
+# --- A project's share, and people across a portfolio -------------------------
+#
+# A record planned for a portfolio (format 2) says what each project gets of
+# each person's one availability. A project's status report measures the
+# project against its own share; the sprint update's People tab reads each
+# person across the portfolio and, where the record gave shares, within each
+# project and per project team.
+
+def portfolio_module():
+    """project-portfolio-manager's portfolio.py, or None when it is not installed."""
+    found = optional_sibling("project-portfolio-manager")
+    if not found:
+        return None
+    scripts = os.path.join(found, "scripts")
+    if scripts not in sys.path:
+        sys.path.append(scripts)
+    import portfolio
+    return portfolio
+
+
+def project_ref(wbs, register=None):
+    """(`P12`, the Project Register's path) for the project this register
+    belongs to, or (None, path or None): a WBS scope is the project's name, so
+    the project is the one whose folder holds the register."""
+    PF = portfolio_module()
+    if not PF:
+        return None, None
+    reg = register or PF.default_register(os.path.dirname(os.path.abspath(wbs.path)))
+    if not reg or not os.path.isfile(reg):
+        return None, None
+    hit = PF.project_of(wbs.path, reg)
+    return (F91.project_code(hit[0]) if hit else None), reg
+
+
+def planning_records(wbs, sprint, register=None):
+    """(portfolio label, its records folder) for the portfolio that plans this
+    project at the sprint, or None: the share comes from the record that planned it."""
+    code, reg = project_ref(wbs, register)
+    if not code:
+        return None
+    PF = portfolio_module()
+    data, path = PF.load(reg)
+    ref = PF.normal_ref(code)
+    for pf in data.get(PF.COLLECTION) or []:
+        entry = PF.in_force(pf, sprint).get(ref)
+        if entry and entry.get("Mark") == PF.PLANNED:
+            return PF.label(pf), PF.rel_path(path, pf.get("Records"))
+    return None
+
+
+def item_ref(item, scopes):
+    """(scope, first row ID or None) a committed item names: `<scope>#12 ...` or
+    `<scope> 12 ...`, the longest scope it starts with; (None, ID) for an item
+    naming its row alone, as a single-register record does."""
+    text = (item or "").replace("**", "").strip()
+    for sc in sorted((s for s in scopes if s), key=len, reverse=True):
+        if text.lower().startswith(sc.lower()):
+            m = re.match(r"\s*(?:#\s*|\s+)?(\d+)?", text[len(sc):])
+            return sc, (int(m.group(1)) if m and m.group(1) else None)
+    m = re.match(r"#?(\d+)\b", text)
+    return None, (int(m.group(1)) if m else None)
+
+
+def project_share(facts, code, records, sprint, scope):
+    """One project's share of the sprint, from the record's capacity by project:
+    (available, planned) or None when the record gives it none. Planned is
+    the record's committed items that name the project's register."""
+    rows = [r for r in facts.get("projects") or [] if r["project"] == code]
+    if not rows:
+        return None
+    planned = sum(c["hours"] or 0 for c in committed_items(records, sprint)
+                  if item_ref(c["item"], [scope])[0] == scope)
+    return round(sum(r["hours"] for r in rows), 2), round(planned, 2)
+
+
+def record_by_person(records, sprint, wbss, solo=None):
+    """({person: committed h}, {person: goal-linked committed h}) from a
+    record's committed items: each item's first WBS row gives its owner;
+    a solo sprint's items are its one person's."""
+    import wbs as WBS
+    by_scope = {w.scope: w for w in wbss}
+    committed, linked = {}, {}
+    if not records or not os.path.exists(os.path.join(records, sprint + ".md")):
+        return committed, linked
+    for c in committed_items(records, sprint):
+        scope, rid = item_ref(c["item"], list(by_scope))
+        w = by_scope.get(scope) if scope else (wbss[0] if len(wbss) == 1 else None)
+        owner = WBS.effective_owner(w.data, rid)[0] if w and rid is not None else None
+        owner = owner or solo or WBS.UNASSIGNED
+        h = c["hours"] or 0.0
+        committed[owner] = committed.get(owner, 0.0) + h
+        if c["goal"].strip():
+            linked[owner] = linked.get(owner, 0.0) + h
+    return committed, linked
+
+
+def people_view(wbss, records, sprint, prev, before=None, codes=None):
+    """The sprint update's People tab: each person across the portfolio, with
+    this sprint's availability against what the record allocates them by
+    project, and the last sprint's committed, delivered, leverage (with its
+    trend) and goal share. Leverage is read at three levels: a person within a
+    project and a project's team, where the record gave the project a share; a
+    person across the portfolio, always. `codes`: {register path: project code}."""
+    import wbs as WBS
+    codes = codes or {}
+    this_f, last_f = record_facts(records, sprint), record_facts(records, prev)
+    port = people_sprint(wbss, records, prev)
+    old = {p["name"]: p.get("leverage") for p in people_sprint(wbss, records, before)["people"]} if before else {}
+    named = [p for p in port["people"] if p["name"] != WBS.UNASSIGNED]
+    solo = named[0]["name"] if len(named) == 1 else (list(last_f["people"])[0] if len(last_f["people"]) == 1 else None)
+    committed, linked = record_by_person(records, prev, wbss, solo)
+    alloc_last, alloc_this = last_f.get("allocation") or {}, this_f.get("allocation") or {}
+
+    def name_of(n):
+        return solo if n == "" and solo else n
+
+    per_project, teams = {}, []
+    for w in wbss:
+        code = codes.get(w.path) or w.scope
+        f = WBS.people_figures([w.data], prev, defaults=False)
+        given = {name_of(n): e["projects"].get(code) for n, e in alloc_last.items() if e["projects"].get(code)}
+        hours = {p["name"]: p["h"] for p in f["people"] if p["h"]}
+        for n in set(hours) | set(given):
+            per_project.setdefault(n, []).append({
+                "project": code, "scope": w.scope, "allocated": given.get(n), "delivered": hours.get(n, 0.0),
+                "leverage": round(hours.get(n, 0.0) / given[n], 1) if given.get(n) else None})
+        a = sum(given.values())
+        teams.append({"project": code, "scope": w.scope, "allocated": a or None, "delivered": f["delivered_h"],
+                      "leverage": round(f["delivered_h"] / a, 1) if a else None})
+    people = []
+    names = [p["name"] for p in port["people"]] + [name_of(n) for n in alloc_this if name_of(n) not in
+                                                   [p["name"] for p in port["people"]]]
+    by_name = {p["name"]: p for p in port["people"]}
+    for n in names:
+        p = by_name.get(n, {"h": 0.0, "capacity": None, "leverage": None})
+        t = next((e for k, e in alloc_this.items() if name_of(k) == n), None)
+        avail_this = t["available"] if t else (this_f["people"].get(n) or (this_f["available"] if n == solo else None))
+        lev, was = p.get("leverage"), old.get(n)
+        people.append({
+            "name": n,
+            "this": {"available": avail_this, "allocated": t["allocated"] if t else None,
+                     "unallocated": t.get("unallocated") if t else None,
+                     "over": round(t["allocated"] - t["available"], 2) if t and t["available"] is not None
+                     and t["allocated"] > t["available"] else None},
+            "last": {"available": p.get("capacity"), "committed": round(committed.get(n, 0.0), 2),
+                     "delivered": p["h"], "leverage": lev, "previous": was,
+                     "trend": leverage_level(was, lev) if lev is not None and was else None,
+                     "goal_share": (round(100 * linked.get(n, 0.0) / committed[n]) if committed.get(n) else None),
+                     "roles": p.get("roles") or [], "roles_played": p.get("roles_played", 0)},
+            "projects": sorted(per_project.get(n, []), key=lambda x: -x["delivered"])})
+    return {"sprint": sprint, "last_sprint": prev, "people": people, "teams": teams,
+            "colours": port.get("colours") or {}, "findings": this_f.get("over") or [],
+            "shares": {"this": bool(alloc_this), "last": bool(alloc_last)}}
+
+
+def people_tab_html(pv):
+    """The People tab: one card per person, then the project teams."""
+    if not pv or not pv.get("people"):
+        return ""
+    g = lambda v, unit="h": "-" if v is None else "%g%s" % (v, unit)
+    cards = []
+    for p in pv["people"]:
+        t, l = p["this"], p["last"]
+        state = ('<span class="chip over">%s over</span>' % g(t["over"]) if t.get("over") else
+                 '<span class="small">%s not allocated</span>' % g(t["unallocated"]) if t.get("unallocated") else "")
+        this_line = ("%s available%s %s" % (g(t["available"]), ", %s allocated by project" % g(t["allocated"])
+                                            if t["allocated"] is not None else ", nothing allocated by project", state))
+        lev = ("%g×" % l["leverage"]) if l["leverage"] is not None else "-"
+        colours = pv.get("colours") or {}
+        roles = [r for r in l.get("roles") or [] if r["h"] > 0]
+        role_html = ((role_bar([(r["role"], r["h"]) for r in roles], colours, l["delivered"]) +
+                      '<div class="rs-chips">%s</div>' % "".join(
+                          '<span class="rs-chip"><i style="background:%s"></i>%s <b>%gh</b></span>'
+                          % (colours.get(r["role"], "#8a8984"), e(r["role"]), r["h"]) for r in roles))
+                     if roles else "")
+        rows = "".join('<tr><td>%s</td><td>%s</td><td>%s</td><td>%s</td></tr>'
+                       % (e(x["scope"]), g(x["allocated"]), g(x["delivered"]),
+                          "%g×" % x["leverage"] if x["leverage"] is not None else '<span class="muted">no share</span>')
+                       for x in p["projects"])
+        cards.append(
+            '<div class="rs-row"><div class="rs-head"><span class="rs-name">%s</span>'
+            '<span class="rs-lev">%s</span>%s<span class="small">leverage in %s · %s delivered on %s available · '
+            '%s committed%s</span></div>'
+            '%s<p class="small">%s: %s</p>%s</div>'
+            % (e(p["name"]), lev, trend_chip(l["trend"], pv["last_sprint"]) if l["trend"] is not None else "",
+               e(pv["last_sprint"]), g(l["delivered"]), g(l["available"]), g(l["committed"]),
+               ", %d%% on goals" % l["goal_share"] if l["goal_share"] is not None else "",
+               role_html, e(pv["sprint"]), this_line,
+               '<table><thead><tr><th>Project</th><th>Share</th><th>Delivered</th><th>Leverage</th></tr></thead>'
+               '<tbody>%s</tbody></table>' % rows if rows else ""))
+    teams = "".join('<tr><td>%s</td><td>%s</td><td>%s</td><td>%s</td></tr>'
+                    % (e(t["scope"]), g(t["allocated"]), g(t["delivered"]),
+                       "%g×" % t["leverage"] if t["leverage"] is not None else '<span class="muted">no share</span>')
+                    for t in pv["teams"])
+    note = ("" if pv["shares"]["last"] else
+            '<p class="muted small">%s\'s record gives no capacity by project, so leverage within a project and '
+            'per team needs a share to measure against: it reads from the first record planned by project.</p>'
+            % e(pv["last_sprint"]))
+    found = "".join('<p class="small"><span class="chip over">over</span> %s</p>' % e(f) for f in pv.get("findings") or [])
+    tip = info_tip("Leverage is the hours delivered (estimates without AI) over the hours available. Across the "
+                   "portfolio it is each person's one availability; within a project and per team, the share the "
+                   "record gave the project.")
+    return ('<section class="card"><h2>People%s</h2>%s%s%s</section>'
+            '<section class="card"><h2>Project teams · %s</h2><table><thead><tr><th>Project</th><th>Share</th>'
+            '<th>Delivered</th><th>Leverage</th></tr></thead><tbody>%s</tbody></table></section>'
+            % (tip, found, "".join(cards), note, e(pv["last_sprint"]), teams))
 
 
 def leverage_level(prev, now):
@@ -1141,7 +1354,11 @@ def cmd_status(args):
     raid = raid_entries(regs["raid"])
     m = run_json([os.path.join(WBS_SCRIPTS, "wbs.py"), "metrics", wbs.path, "--sprint", sprint, "--json"])
     metrics = m.get("total", m) if m.get("total", m).get("committed") else None
-    facts = record_facts(args.records, sprint)
+    # The records read are the ones given, else those of the portfolio that
+    # plans the project at this sprint.
+    planned_by = planning_records(wbs, sprint, args.project_register)
+    records = args.records or (planned_by[1] if planned_by else None)
+    facts = record_facts(records, sprint)
 
     out_dir = reports_dir(reports_root(prjmgm), "status-report")
     stem = "%s Status" % as_of.isoformat()
@@ -1152,14 +1369,30 @@ def cmd_status(args):
             sys.exit("%s already has confirmed ratings. Pass --force to regenerate and lose them."
                      % path)
 
+    # Resources compares the project with its own share of the sprint where the
+    # record gives one (format 2), never with everyone's whole capacity.
+    code = project_ref(wbs, args.project_register)[0] or wbs.scope
+    share = (project_share(facts, code, records, sprint, wbs.scope)
+             if records and os.path.exists(os.path.join(records, sprint + ".md")) else None)
+    rfacts, share_line = facts, None
+    if share:
+        rfacts = dict(facts, available=share[0], planned=share[1])
+        share_line = ("%s's share of the sprint: %gh of %s, from the record's capacity by project; %gh of it committed"
+                      % (wbs.scope, share[0], "%gh available" % facts["available"] if facts.get("available")
+                         else "the sprint", share[1]))
+    elif facts.get("available") and facts.get("projects"):
+        share_line = ("The record gives %s no share of the sprint's capacity, so it is compared with the whole %gh"
+                      % (wbs.scope, facts["available"]))
     signals = {}
     for key, fn in (("time", lambda: signal_time(wbs, window, as_of)),
                     ("scope", lambda: signal_scope(wbs, raid, metrics, window, as_of)),
                     ("quality", lambda: signal_quality(wbs, sprint)),
-                    ("resources", lambda: signal_resources(metrics, facts, window, as_of))):
+                    ("resources", lambda: signal_resources(metrics, rfacts, window, as_of))):
         rating, ev = fn()
         signals[key] = {"proposed": rating, "evidence": ev, "confirmed": None,
                         "reason": None, "confirmed_on": None}
+    if share_line:
+        signals["resources"]["evidence"] = [share_line] + signals["resources"]["evidence"]
     # Who did the project's work this sprint, by role: evidence on Resources
     # that never moves its rating, and no leverage - a project's share of
     # anyone's capacity would be an assumption.
@@ -1455,6 +1688,13 @@ def cmd_sprint(args):
         ppl["previous"] = {"sprint": before, "leverage": people_sprint(wbss, records, before)["leverage"]}
     rec["people"] = ppl
     rec["facts"]["people"] = ppl["lines"]
+    codes = {}
+    for w in wbss:
+        codes[w.path] = project_ref(w, getattr(args, "project_register", None))[0] or w.scope
+    rec["people_view"] = people_view(wbss, records, sprint, prev, cal[idx - 2]["Sprint"] if idx >= 2 else None,
+                                     codes)
+    if rec["people_view"]["findings"]:
+        rec["facts"]["over_allocated"] = rec["people_view"]["findings"]
     # What each communication carrying the update was given to tell.
     told = sprint_told(wbss, folders, as_of)
     if told:
@@ -1558,6 +1798,7 @@ def external_copy(rec):
     for c in x.get("carried") or []:
         c["blockers"] = []          # RAID references, internal by default
     x.pop("board", None)
+    x.pop("people_view", None)      # names and shares: the owner's, like the board
     x.pop("facts", None)
     x.pop("audiences", None)        # an outside reader is not shown who else receives it
     x.pop("told", None)             # nor what the others are told
@@ -1931,12 +2172,15 @@ footer { color:var(--muted); font-size:11px; margin-top:8px; }
   border-bottom:2px solid transparent; margin-bottom:-1px; }
 .tab-bar label:hover { color:var(--ink); }
 .tab-panel { display:none; }
-#v-overview:checked ~ .p-overview, #v-board:checked ~ .p-board { display:block; }
-#v-overview:checked ~ .tab-bar label[for=v-overview], #v-board:checked ~ .tab-bar label[for=v-board] {
+#v-overview:checked ~ .p-overview, #v-board:checked ~ .p-board, #v-people:checked ~ .p-people { display:block; }
+#v-overview:checked ~ .tab-bar label[for=v-overview], #v-board:checked ~ .tab-bar label[for=v-board],
+#v-people:checked ~ .tab-bar label[for=v-people] {
   color:var(--ink); border-bottom-color:var(--s1); }
-#v-overview:focus-visible ~ .tab-bar label[for=v-overview], #v-board:focus-visible ~ .tab-bar label[for=v-board] {
+#v-overview:focus-visible ~ .tab-bar label[for=v-overview], #v-board:focus-visible ~ .tab-bar label[for=v-board],
+#v-people:focus-visible ~ .tab-bar label[for=v-people] {
   outline:2px solid var(--s1); outline-offset:2px; }
-@media print { .tab-bar, .p-board { display:none !important; } .p-overview { display:block !important; } }
+@media print { .tab-bar, .p-board, .p-people { display:none !important; } .p-overview { display:block !important; } }
+.chip.over { border-color:var(--crit); color:var(--critink); background:var(--critbg); }
 .vw > input { position:absolute; opacity:0; pointer-events:none; }
 .vw-bar { display:inline-flex; border:1px solid var(--border); border-radius:8px; overflow:hidden; margin-bottom:10px; }
 .vw-bar label { padding:4px 12px; font-size:12px; font-weight:600; color:var(--ink2); cursor:pointer; }
@@ -3073,17 +3317,22 @@ def render_update(rec):
                 + '<div style="height:14px"></div>' + projects + roadmap
                 + '<div class="grid2">' + history + risks_effort + "</div>")
     board = board_html(rec.get("board"), rec["as_of"])
-    if not board:
+    people_tab = people_tab_html(rec.get("people_view")) if rec.get("audience") != "external" else ""
+    tabs = [(k, label, html_) for k, label, html_ in (("board", "Sprint board", board), ("people", "People", people_tab))
+            if html_]
+    if not tabs:
         return page("Sprint update · %s" % rec["sprint"], sub, overview,
                     SHARED_FOOTER if rec.get("audience") == "external" else None)
     # The update is an executive overview for people outside the work; the
-    # board is a deep dive. It gets its own tab so the page a stakeholder
-    # opens (and prints) is the overview alone. Radio inputs, not script, so
-    # the page stays a static file.
-    body = ('<div class="tabs"><input type="radio" name="view" id="v-overview" checked>'
-            '<input type="radio" name="view" id="v-board">'
-            '<div class="tab-bar"><label for="v-overview">Overview</label><label for="v-board">Sprint board</label></div>'
-            '<div class="tab-panel p-overview">%s</div><div class="tab-panel p-board">%s</div></div>' % (overview, board))
+    # board and the people are deep dives. Each gets its own tab so the page a
+    # stakeholder opens (and prints) is the overview alone. Radio inputs, not
+    # script, so the page stays a static file.
+    body = ('<div class="tabs"><input type="radio" name="view" id="v-overview" checked>%s'
+            '<div class="tab-bar"><label for="v-overview">Overview</label>%s</div>'
+            '<div class="tab-panel p-overview">%s</div>%s</div>'
+            % ("".join('<input type="radio" name="view" id="v-%s">' % k for k, _l, _h in tabs),
+               "".join('<label for="v-%s">%s</label>' % (k, label) for k, label, _h in tabs), overview,
+               "".join('<div class="tab-panel p-%s">%s</div>' % (k, h) for k, _l, h in tabs)))
     return page("Sprint update · %s" % rec["sprint"], sub, body,
                 SHARED_FOOTER if rec.get("audience") == "external" else None)
 
@@ -3329,6 +3578,8 @@ def main():
     s.add_argument("--sprint", help="default: the sprint containing --as-of")
     s.add_argument("--as-of", metavar="YYYY-MM-DD")
     s.add_argument("--force", action="store_true", help="overwrite a same-day record with confirmed ratings")
+    s.add_argument("--project-register", help="the Project Register, for the portfolio that plans the project "
+                                              "(default: AKOS_PROJECT_REGISTER, else the nearest at or above it)")
     s.set_defaults(func=cmd_status)
     s = sub.add_parser("sprint", help="sprint update: the last sprint's outcome and this sprint's commitments")
     s.add_argument("--sprint", required=True, help="the sprint being started; run after its planning")

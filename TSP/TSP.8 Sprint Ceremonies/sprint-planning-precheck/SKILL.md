@@ -65,6 +65,8 @@ The decision is recorded with `wbs.py closeout`, as the close-out step says; thi
 
 ### 3. Is the next sprint ready?
 
+**Across a portfolio, read the members that plan themselves or are watched too**: their records for the incoming sprint, and the deliverables planned-here work depends on (`sprint-facilitator`, `references/portfolio-planning.md`). One that hasn't planned yet is named in the report; its hours are unknown, not zero.
+
 **Start from the grooming draft.** The current record's `Next sprint - draft` is the bounded list grooming took on, with each row's refinement state. That list is the denominator. Then list every row with `Horizon` `Next` as a check: if the pool is much larger than the draft, grooming shortlisted only a fraction of what was ripe, and the report should say so. Add the rows the close-out sent to the sprint being planned (`wbs.py closeouts --target <next sprint>`): carried and landed work counts against capacity too.
 
 - **Capacity.** Sum the `Est.` hours on draft rows marked `ready`, and only those; an estimate on an unrefined item is a guess about work nobody has described. Compare the sum with the thresholds in `sprint-facilitator` (*Defaults*):

@@ -26,8 +26,9 @@ If `wbs-manager` is missing, say so and stop: there is nothing to run the sprint
 | Path | Role |
 |---|---|
 | `<records>/<sprint ID>.md` | **The sprint's record.** One per sprint: `Planning`, `Review`, `Retrospective`, then the living `Noticed` and `Next sprint - draft` |
-| `scripts/sprint_record.py` | Writes the record and reads it back: `plan`, `review`, `retro`, `status`. Never write those blocks by hand |
+| `scripts/sprint_record.py` | Writes the record and reads it back: `plan`, `review`, `retro`, `status`, and for a portfolio `plan-member` and `rank`. Never write those blocks by hand |
 | `references/record-layout.md` | The record's sections and the script's refusals |
+| `references/portfolio-planning.md` | Planning a portfolio: the members that plan themselves or are watched, each person's one availability, the goals counted once |
 | The agile-conventions file | The sprint calendar (`meta.kind` `agile-conventions`), written by `wbs.py sprints seed`. Pass it as `--calendar` |
 | WBS and RAID registers | Found the way `wbs-manager` and `raid-manager` find them. **A sprint may span several**; pass every one in play |
 
@@ -89,7 +90,7 @@ Any of the three can be a guess drawn from past sprints, written down as such. T
 
 ## Running backlog grooming
 
-Grooming produces enough refined work to fill a sprint. Choosing among it is planning's job.
+Grooming produces enough refined work to fill a sprint. Choosing among it is planning's job. Across a portfolio, grooming walks the planned-here members only (`references/portfolio-planning.md`).
 
 0. **Open the current record's `Next sprint - draft`.** It is the shortlist built up while the sprint ran, and the session starts there rather than searching every register for what is in play.
 1. **Find what is in play**: rows `Implementing`, and rows committed to the current sprint (`Sprint Planned` or `Sprint Carried`), across every register.
@@ -115,7 +116,7 @@ Grooming produces enough refined work to fill a sprint. Choosing among it is pla
 
 ## Running the sprint close-out
 
-On the sprint's last day, before the retro. **It inspects the result**: what the sprint delivered against what it took on. How the work went is the retro's question, and a close-out that drifts into "we should estimate differently" has taken the retro's job.
+On the sprint's last day, before the retro. **It inspects the result**: what the sprint delivered against what it took on. How the work went is the retro's question, and a close-out that drifts into "we should estimate differently" has taken the retro's job. Across a portfolio, each record is closed on its own: the portfolio's, and each record pointed to (`references/portfolio-planning.md`).
 
 0. **Consolidate the team's board first**, where the project keeps one (`status-board-manager`, *Consolidate*), so the close-out works from the team's latest. Without a board there is no step and nothing is said.
 
@@ -156,7 +157,7 @@ On the sprint's last day, before the retro. **It inspects the result**: what the
 
 ## Running the sprint retrospective
 
-On the sprint's last day, straight after the close-out. **It assesses how the work was done**: the processes and the tools, not the work itself. Scoping, estimating and prioritising belong to grooming and planning.
+On the sprint's last day, straight after the close-out. **It assesses how the work was done**: the processes and the tools, not the work itself. Scoping, estimating and prioritising belong to grooming and planning. Across a portfolio the retro is held per record, and what it notices about a watched project goes to that project's RAID or its manager (`references/portfolio-planning.md`).
 
 1. Run `wbs.py check` on each register. A row closed without a closure note, or a status without its date, is a process finding in its own right.
 2. Append the block:
@@ -173,6 +174,8 @@ On the sprint's last day, straight after the close-out. **It assesses how the wo
 ## Running sprint planning
 
 On the next sprint's first day. The close-out and the retro ran the day before.
+
+**Planning a portfolio** adds steps before and after the commitment, and case C for a project that plans itself: follow `references/portfolio-planning.md` around the steps below, which stay the commitment for each project planned here.
 
 0. **Check the last sprint's goals were answered.** If the previous record's review left `Achieved` empty, answer it now before setting new goals beside it.
 1. **Gather the candidates**: rows with `Horizon` `Next`, the rows the close-out sent to this sprint, carried or landed (`wbs.py closeouts --target <sprint ID>`, with each one's why), and the due controls (step 2b). Parked and dropped rows are not candidates; a parked row comes back only through grooming. A row still undecided in the closed sprint means the close-out did not decide it: decide it now (close-out step 4) before it is counted.
@@ -191,7 +194,9 @@ On the next sprint's first day. The close-out and the retro ran the day before.
 
    For a team, `--people` gives the record a *Capacity by person* table: each person's hours this sprint, adding up to the capacity line.
 
-   Fill in the capacity line, the committed items, the goals (replace each `draft:` with the decided wording or drop it) and the fist of five. Pre-fill nothing the session has not decided.
+   **A sprint planned for a portfolio** (`project-portfolio-manager`) writes its record with `plan - "<sprint ID>" --portfolio <name>`: a format 2 record in the portfolio's records folder, dated from its calendar, with the portfolio's members as *Capacity by person* (or `--people`). Its *Capacity by project* table lists the projects planned here: write what each gets of each person. **A person's rows add up to their availability at most**; what is left is time not allocated, said out loud rather than spread to make the numbers meet. Each goal gets its `Level`, `portfolio` or the project it belongs to; a goal of a project that plans itself is raised by reference (`Raised from`), and no item here serves it (`references/record-layout.md`, *Format 2*). Committed items name their row with its register's scope (`<scope>#12`), so each project's share and owners can be read.
+
+   Fill in the capacity line, the committed items, the goals (replace each `draft:` with the decided wording or drop it) and the fist of five. Pre-fill nothing the session has not decided. Then `sprint_record.py goals` (`--portfolio <name>` for a portfolio's) checks the record reads, and raises anyone allocated over their availability.
 7. **Set up the team's board**, where the project keeps one (`status-board-manager`, *Set up*): the rows just committed, and the closed sprint's board archived. Without the tool there is no step.
 
 ## Relationship to other skills

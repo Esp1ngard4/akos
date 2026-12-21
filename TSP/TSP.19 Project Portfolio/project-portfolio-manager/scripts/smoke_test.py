@@ -226,6 +226,107 @@ def main():
         check("report.py sprint --portfolio runs on the portfolio's members and records, with no list",
               code == 0 and "read 2 of 3 WBS registers" in out and "not read: P3 Gamma" in out, out)
 
+        # Format 2: capacity by project, goals by level, a goal raised from a project's own record
+        code, out = run(f91, "plan", "-", "S99.Q1.3", "--portfolio", "Delivery", "--project-register", reg)
+        planned = os.path.join(records, "S99.Q1.3.md")
+        text = io.open(planned, encoding="utf-8").read() if os.path.isfile(planned) else ""
+        check("plan --portfolio writes a format 2 record in the portfolio's records folder, dated from its calendar",
+              code == 0 and "**Portfolio:** PF.1 Delivery · **Format:** 2" in text and "### Capacity by project" in text
+              and "| P.1 | Ana |  |" in text and "| P.2 | Ana |  |" in text and "| Level |" in text
+              and "### Records pointed to" in text and "# Sprint S99.Q1.3 (" in text, out + text[:400])
+        beta_sprints = os.path.join(root, "Elsewhere", "Team B", "P2 Beta", "01. PrjMgm", "Sprints")
+        os.makedirs(beta_sprints)
+        io.open(os.path.join(beta_sprints, "S99.Q1.2.md"), "w", encoding="utf-8").write(
+            "# Sprint S99.Q1.2\n\n## Planning — x\n\n### Iteration goals\n\n| ID | Goal | Done when | Bet | Carried from |\n"
+            "|---|---|---|---|---|\n| G1 | Beta's goal | it ships |  |  |\n\n### Committed items\n\n"
+            "| Item | Effort | Area | Goal | Notes |\n|---|---|---|---|---|\n| 1 Beta's work | 3h |  | G1 |  |\n\n"
+            "## Review — y\n\n### Iteration goals\n\n| ID | Achieved | Why |\n|---|---|---|\n| G1 | Yes | shipped |\n")
+        io.open(os.path.join(records, "S99.Q1.2.md"), "w", encoding="utf-8").write(
+            "# Sprint S99.Q1.2\n\n**Portfolio:** PF.1 Delivery · **Format:** 2\n\n## Planning — x\n\n"
+            "**Capacity:** 20h available · 4h planned\n\n### Capacity by project\n\n| Project | Person | Hours |\n"
+            "|---|---|---|\n| P.1 | Ana | 12 |\n| P.2 | Ana | 10 |\n\n### Iteration goals\n\n"
+            "| ID | Goal | Level | Done when | Bet | Carried from | Raised from |\n|---|---|---|---|---|---|---|\n"
+            "| G1 | Alpha's goal | P.1 | done |  |  |  |\n| G2 | Beta's goal | P.2 | it ships |  |  | P.2 S99.Q1.2 G1 |\n\n"
+            "### Committed items\n\n| Item | Effort | Area | Goal | Notes |\n|---|---|---|---|---|\n"
+            "| P1 Alpha#1 Alpha's first | 2h |  | G1 |  |\n| P2 Beta#1 Beta's pull-in | 1h |  | G2 |  |\n")
+        code, out = run(f91, "goals", "--portfolio", "Delivery", "--project-register", reg, "--json")
+        got = json.JSONDecoder().raw_decode(out[out.index("["):])[0] if "[" in out else []
+        rec = [r for r in got if r.get("sprint") == "S99.Q1.2"]
+        rec = rec[0] if rec else {}
+        g2 = [g for g in rec.get("goals", []) if g["id"] == "G2"]
+        check("goals reads format 2: each goal's level, and the capacity by person across projects",
+              rec.get("format") == 2 and [g["level"] for g in rec.get("goals", [])] == ["P.1", "P.2"]
+              and (rec.get("capacity") or {}).get("by_person", {}).get("Ana", {}).get("allocated") == 22, out)
+        check("a person allocated over their availability is raised",
+              any("Ana is allocated 22h against 20h available, 2h over" in f for f in rec.get("findings", [])), out)
+        check("a raised goal's verdict is read from its project's own record",
+              g2 and g2[0]["achieved"] == "Yes" and (g2[0]["source"] or {}).get("read"), out)
+        check("...and a committed item serving it here is raised, so its hours count once",
+              any("raised from P.2 S99.Q1.2 G1" in f for f in rec.get("findings", [])), out)
+        code, out = run(report, "status", os.path.join(root, "Projects", "P1 Alpha", "PrjMgm"), "--sprint", "S99.Q1.2",
+                        "--project-register", reg)
+        status = glob.glob(os.path.join(root, "Projects", "P1 Alpha", "**", "*Status.json"), recursive=True)
+        ev = " ".join(jload(status[0])["signals"]["resources"]["evidence"]) if status else ""
+        check("a status report measures its project against its own share, from the portfolio's record",
+              code == 0 and "P1 Alpha's share of the sprint: 12h of 20h available" in ev
+              and "2h of it committed" in ev, out + ev)
+        alpha = os.path.join(root, "Projects", "P1 Alpha", "PrjMgm", "WBS P1 Alpha.json")
+        w = jload(alpha)
+        w["items"][0].update({"Status": "Done", "Sprint Ended": "S99.Q1.2", "Actual End": date.today().isoformat()})
+        jsave(alpha, w)
+        code, out = run(report, "sprint", "--sprint", "S99.Q1.3", "--portfolio", "Delivery",
+                        "--project-register", reg, "--out-dir", os.path.join(root, "Reports"))
+        upd = glob.glob(os.path.join(root, "Reports", "**", "S99.Q1.3 Sprint Update.json"), recursive=True)
+        pv = jload(upd[0]).get("people_view") if upd else {}
+        html = io.open(upd[0][:-5] + ".html", encoding="utf-8").read() if upd else ""
+        teams = {t["project"]: t for t in (pv or {}).get("teams", [])}
+        check("the sprint update has a People tab, with each project team's share of the last sprint",
+              code == 0 and 'for="v-people"' in html and teams.get("P1", {}).get("allocated") == 12
+              and teams.get("P2", {}).get("allocated") == 10 and teams["P1"].get("leverage") is not None,
+              out + json.dumps(pv)[:600])
+
+        # A project that plans itself: its record in its own folder, the portfolio's pointing to it
+        code, out = run(PRJ, "portfolio", "member", reg, "--portfolio", "Delivery", "--ref", "P.2",
+                        "--mark", "plans itself", "--since", "S99.Q1.3", "--reason", "its team plans it")
+        code, out = run(f91, "plan-member", "-", "S99.Q1.3", "--portfolio", "Delivery", "--member", "P.1",
+                        "--project-register", reg)
+        check("plan-member refuses a project planned here", code != 0 and "planned here" in out, out)
+        tools = os.path.join(root, "Elsewhere", "Team B", "P2 Beta", "tools")
+        os.makedirs(tools)
+        shutil.copy(f91, tools)
+        run(PRJ, "set", reg, "--id", "2", "--tools", "tools", "--reason", "smoke")
+        code, out = run(f91, "plan-member", "-", "S99.Q1.3", "--portfolio", "Delivery", "--member", "P.2",
+                        "--project-register", reg)
+        check("...and a project whose own tools are not trusted: its team writes its record",
+              code != 0 and "not trusted" in out, out)
+        run(PRJ, "set", reg, "--id", "2", "--trusted", "Y", "--reason", "smoke")
+        code, out = run(f91, "plan-member", "-", "S99.Q1.3", "--portfolio", "Delivery", "--member", "P.2",
+                        "--project-register", reg)
+        own_rec = os.path.join(beta_sprints, "S99.Q1.3.md")
+        portfolio_rec = io.open(planned, encoding="utf-8").read()
+        check("plan-member writes the record in the project's own Sprints folder, by its own trusted copy",
+              code == 0 and os.path.isfile(own_rec) and "written by its own copy" in out, out)
+        check("...and the portfolio's record points to it", "| P.2 | ../../Elsewhere/Team B/P2 Beta/01. PrjMgm/"
+              "Sprints/S99.Q1.3.md |" in portfolio_rec, portfolio_rec[-600:])
+
+        # rank: every member, watched and self-planning ones included, beside the hours each takes
+        t = io.open(own_rec, encoding="utf-8").read().replace(
+            "| Item | Effort | Area | Goal | Notes |\n|---|---|---|---|---|\n|  |  |  |  |  |",
+            "| Item | Effort | Area | Goal | Notes |\n|---|---|---|---|---|\n| P2 Beta#2 Beta's next | 5h |  |  |  |")
+        io.open(own_rec, "w", encoding="utf-8").write(t)
+        run(PRJ, "set", reg, "--id", "1", "--urgency", "5", "--importance", "5", "--reason", "smoke")
+        run(PRJ, "set", reg, "--id", "2", "--urgency", "1", "--importance", "1", "--reason", "smoke")
+        code, out = run(f91, "rank", "--portfolio", "Delivery", "--sprint", "S99.Q1.3", "--project-register", reg,
+                        "--json")
+        got = json.JSONDecoder().raw_decode(out[out.index("{"):])[0] if "{" in out else {}
+        by = {x["ref"]: x for x in got.get("members", [])}
+        check("rank orders every member by score, with the hours each takes and where they come from",
+              [x["ref"] for x in got.get("members", [])][:2] == ["P.1", "P.2"]
+              and by.get("P.2", {}).get("hours") == 5 and by["P.2"]["source"] == "its own record"
+              and by.get("P.1", {}).get("source") == "this record", out)
+        check("...and raises a member ranked lower that takes more hours than a planned-here one",
+              by.get("P.2", {}).get("raised") == ["P.1"], out)
+
         # sprints extend: every register the portfolio plans, from the portfolio's conventions
         year = date.fromisoformat(calendar()[-1]["Ends"]).year
         code, out = run(WBS, "sprints", "extend", "--year", str(year), "--portfolio", "Delivery",

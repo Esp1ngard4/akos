@@ -135,6 +135,26 @@ def owner_tools(register_path, register=None, tool="wbs.py"):
     return None
 
 
+def project_of(path, register=None):
+    """(`P.12`, its row) for the project whose folder holds `path`, the deepest
+    one when folders nest; None when no project in the register holds it. How a
+    report finds which project a register belongs to, whatever its scope says."""
+    try:
+        data, reg = load(register)
+    except SystemExit:
+        return None
+    target = os.path.normcase(os.path.realpath(path))
+    root = map_root(data, reg)
+    best = None
+    for row in data.get("projects") or []:
+        if not row.get("Folder"):
+            continue
+        folder = os.path.normcase(os.path.realpath(os.path.join(root, row["Folder"])))
+        if target.startswith(folder + os.sep) and (best is None or len(folder) > best[0]):
+            best = (len(folder), row)
+    return ("P.%s" % best[1].get("ID"), best[1]) if best else None
+
+
 def written_elsewhere(register_path, tool_file, argv, register=None):
     """Why the copy of a tool at `tool_file` must not write `register_path`, or
     None. A register is written only by the tools installed with it: when its

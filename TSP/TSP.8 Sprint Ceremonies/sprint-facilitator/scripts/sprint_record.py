@@ -3,11 +3,14 @@
 """Create, append to, and report on a sprint's ceremony record.
 
     python sprint_record.py plan   <records dir> "S26.Q3.6" [--calendar <file>]
+    python sprint_record.py plan   - "S26.Q3.6" --portfolio <name>     # format 2, in its records folder
     python sprint_record.py review <records dir> "S26.Q3.6"
     python sprint_record.py retro  <records dir> "S26.Q3.6"
     python sprint_record.py status <records dir> [--calendar <file>]
     python sprint_record.py goals  <records dir> [--json]
     python sprint_record.py goals  --portfolio <name> [--json]     # the portfolio's records folder
+    python sprint_record.py plan-member - "S26.Q3.6" --portfolio <name> --member P.12   # a project that plans itself
+    python sprint_record.py rank   --portfolio <name> [--sprint S26.Q3.6] [--json]
 
 One Markdown file per sprint, holding the sprint's whole arc: `plan` creates
 it, `review` records what the sprint delivered, and `retro` appends how the
@@ -19,6 +22,14 @@ the way of working*. `status` reads the folder back and says what is due or
 outstanding, which is what lets a daily routine raise a ceremony without being
 asked. `goals` reads the iteration goals back - verdicts, carried goals,
 goal-linked hours - and flags a record that breaks the layout.
+
+A sprint planned for a portfolio (`--portfolio`, from project-portfolio-manager)
+is a format 2 record: its header names the portfolio, *Capacity by project*
+says what each project gets of each person's one availability, each goal has a
+`Level` (the portfolio, or one project), a goal raised from a project that
+plans itself is a reference to that project's record, and *Records pointed to*
+lists the records of the projects that planned themselves in the sitting. A
+record without the header is format 1 and reads as before.
 
 `--calendar` takes any JSON file with a `sprints` list - the agile-conventions
 file `wbs.py sprints seed` writes, or a WBS register that imported it. With
@@ -35,6 +46,7 @@ import glob
 import json
 import os
 import re
+import subprocess
 import sys
 from datetime import date, timedelta
 
@@ -47,11 +59,11 @@ GROOMING_DUE_DAYS = 4
 GROOMING_MINIMUM_H = 20                  # TD.8: grooming's minimum
 
 PLAN_TEMPLATE = """# Sprint {label}
-
+{header}
 ## Planning — {today}
 
 **Capacity:** _h available_ · _h planned_
-{people}
+{people}{projects}
 ### Fist of five
 
 Confidence in the plan, per participant. Solo: one row.
@@ -68,10 +80,9 @@ drop: a choice made against the commitment, not a summary of it.
 longer planning cycle that the goal serves (a quarter's bet, an OKR), or
 nothing. `Carried from` names the earlier goal this one continues
 (`S26.Q3.6 G2`), reworded or widened included. The Review answers each goal;
-this table is not edited after planning.
+this table is not edited after planning.{goal_help}
 
-| ID | Goal | Done when | Bet | Carried from |
-|---|---|---|---|---|
+{goals_table}
 {goals}
 
 ### Committed items
@@ -84,7 +95,7 @@ item serves (`G1`, `G1, G3`), or nothing.
 | Item | Effort | Area | Goal | Notes |
 |---|---|---|---|---|
 |  |  |  |  |  |
-
+{pointed}
 ### Notes
 
 _Pending actions, blockers, anything worth saying at the retro._
@@ -396,6 +407,37 @@ VERDICTS = ("Yes", "Partial", "No")
 GOAL_ID_RE = re.compile(r"^G\d+$")
 EFFORT_RE = re.compile(r"(\d+(?:\.\d+)?)\s*h\b")
 
+# Format 2: a record planned for a portfolio. Its header line names the
+# portfolio and the format; a record without one is format 1, and still reads.
+FORMAT_RE = re.compile(r"^\*\*Portfolio:\*\*\s*(.+?)\s*·\s*\*\*Format:\*\*\s*(\d+)\s*$", re.M)
+PROJECTS_HEADING = "Capacity by project"
+POINTED_HEADING = "Records pointed to"
+LEVEL_RE = re.compile(r"^(portfolio|P\.?\d+)$")
+# A goal raised from a project's own record: `P.12 S27.Q1.2 G1`.
+RAISED_RE = re.compile(r"^(P\.?\d+)\s+(S\d+\.Q\d\.\d+)\s+(G\d+)$")
+HOURS_RE = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*h?\s*$")
+GOALS_V1 = "| ID | Goal | Done when | Bet | Carried from |\n|---|---|---|---|---|"
+GOALS_V2 = ("| ID | Goal | Level | Done when | Bet | Carried from | Raised from |\n"
+            "|---|---|---|---|---|---|---|")
+GOAL_HELP_V2 = """
+`Level` is `portfolio`, or the project the goal belongs to (`P.12`). A goal
+raised from a project that plans itself is a reference to its record's goal,
+`Raised from` `P.12 S27.Q1.2 G1`: its verdict and hours are read from there
+and counted once, so no committed item here serves it."""
+
+
+def record_format(text):
+    """(portfolio, format) from a record's header; (None, 1) for format 1."""
+    m = FORMAT_RE.search(text.split("## Planning", 1)[0])
+    return (m.group(1).strip(), int(m.group(2))) if m else (None, 1)
+
+
+def project_code(ref):
+    """A project's reference as one form: `P.12`, `P12`, `P 012` -> `P12`."""
+    text = (ref or "").strip()
+    m = re.match(r"^P\.?\s?0*(\d+)$", text)
+    return "P%d" % int(m.group(1)) if m else text
+
 
 def block(text, name):
     """The text of one '## <name>' block, up to the next '## ' heading."""
@@ -450,9 +492,24 @@ def read_goals(path):
     never guessed at: a hit rate built on guesses is worse than a gap."""
     text = open(path, encoding="utf-8").read()
     sprint = os.path.splitext(os.path.basename(path))[0]
+    portfolio, fmt = record_format(text)
     out = {"sprint": sprint, "structured": False, "goals": [], "highlights": None,
-           "hours": None, "findings": []}
+           "hours": None, "findings": [], "format": fmt, "portfolio": portfolio,
+           "capacity": None, "pointed": []}
     planning, review = block(text, "Planning"), block(text, "Review")
+    if fmt >= 2:
+        cap = capacity(planning)
+        by_person, over = allocation(cap)
+        out["capacity"] = {"available": cap["available"], "planned": cap["planned"],
+                           "projects": cap["projects"], "by_person": by_person}
+        out["findings"] += over
+        _, pointed = table(planning, POINTED_HEADING)
+        for r in pointed:
+            rec = r.get("Record", "").strip("` ")
+            out["pointed"].append({"project": r.get("Project", ""), "record": rec})
+            full = rec if os.path.isabs(rec) else os.path.join(os.path.dirname(os.path.abspath(path)), rec)
+            if rec and not os.path.exists(full):
+                out["findings"].append("records pointed to: %s's record %s is not there" % (r.get("Project"), rec))
     header, rows = table(planning, "Iteration goals")
     if not header or "ID" not in header:
         return out
@@ -467,10 +524,18 @@ def read_goals(path):
             continue
         if r.get("Goal", "").lower().startswith("draft:"):
             find.append("%s is still marked draft:" % gid)
+        level = r.get("Level", "") or "portfolio"
+        if fmt >= 2 and not LEVEL_RE.match(level):
+            find.append("%s: level %r is not portfolio or a project (P.12)" % (gid, level))
+        raised = r.get("Raised from", "")
+        if raised and not RAISED_RE.match(raised):
+            find.append("%s: raised from %r is not a project's goal (P.12 S27.Q1.2 G1)" % (gid, raised))
         goals[gid] = {"id": gid, "goal": r.get("Goal", ""),
                       "done_when": r.get("Done when", ""),
                       "bet": r.get("Bet", ""),
                       "carried_from": r.get("Carried from", ""),
+                      "level": level if fmt >= 2 else "portfolio",
+                      "raised_from": raised, "source": None,
                       "achieved": None, "why": None}
 
     if review is not None:
@@ -485,12 +550,14 @@ def read_goals(path):
             verdict = unbold(r.get("Achieved", ""))
             goals[gid]["achieved"] = verdict or None
             goals[gid]["why"] = r.get("Why", "")
+            if goals[gid]["raised_from"] and not verdict:
+                continue                  # its verdict is its project's record's
             if not verdict:
                 find.append("%s is unanswered" % gid)
             elif verdict not in VERDICTS:
                 find.append("%s: %r is not Yes / Partial / No" % (gid, verdict))
         for gid in goals:
-            if gid not in answered:
+            if gid not in answered and not goals[gid]["raised_from"]:
                 find.append("%s has no row in the review" % gid)
         hl = review.split("### Highlights", 1)
         if len(hl) == 2:
@@ -503,6 +570,7 @@ def read_goals(path):
     if cheader and "Goal" in cheader:
         total = linked = 0.0
         unestimated = 0
+        by_goal = {}
         for r in committed:
             item = r.get("Item", "")
             # A struck-through row was dropped; an all-bold row is a subtotal
@@ -513,6 +581,10 @@ def read_goals(path):
             for g in serves:
                 if g not in goals:
                     find.append("committed item names %s, which planning does not hold" % g)
+                elif goals[g]["raised_from"]:
+                    find.append("committed item %r serves %s, which is raised from %s: its hours "
+                                "are counted in that record, once" % (item[:40], g, goals[g]["raised_from"]))
+            serves = [g for g in serves if not (g in goals and goals[g]["raised_from"])]
             m = EFFORT_RE.search(r.get("Effort", ""))
             if not m:
                 unestimated += 1
@@ -521,18 +593,47 @@ def read_goals(path):
             total += hours
             if serves:
                 linked += hours
+            for g in serves:
+                by_goal[g] = by_goal.get(g, 0.0) + hours
         out["hours"] = {"committed": total, "goal_linked": linked,
-                        "unestimated_rows": unestimated}
+                        "unestimated_rows": unestimated, "by_goal": by_goal}
     else:
         find.append("committed items have no Goal column")
     return out
 
 
-def cmd_goals(records_dir, as_json):
+def resolve_raised(results, records_of):
+    """A raised goal's verdict and hours, from its project's own record.
+    `records_of(ref)` gives a project's records folder, or None; a record that
+    can't be found is named as not read, never guessed."""
+    for r in results:
+        for g in r["goals"]:
+            m = RAISED_RE.match(g.get("raised_from") or "")
+            if not m:
+                continue
+            folder = records_of(m.group(1)) if records_of else None
+            path = path_for(folder, m.group(2)) if folder else None
+            if not path or not os.path.exists(path):
+                g["source"] = {"record": path, "read": False,
+                               "reason": "no records folder known for %s" % m.group(1) if not folder
+                               else "%s has no record %s" % (m.group(1), m.group(2))}
+                continue
+            theirs = read_goals(path)
+            match = [x for x in theirs["goals"] if x["id"] == m.group(3)]
+            if not match:
+                g["source"] = {"record": path, "read": False, "reason": "%s holds no %s" % (m.group(2), m.group(3))}
+                continue
+            g["achieved"] = match[0]["achieved"]
+            g["source"] = {"record": path, "read": True,
+                           "hours": (theirs["hours"] or {}).get("by_goal", {}).get(m.group(3))}
+
+
+def cmd_goals(records_dir, as_json, records_of=None):
     if not os.path.isdir(records_dir):
         sys.exit("%s is not a folder." % records_dir)
     records = read_records(records_dir)
     results = [read_goals(path_for(records_dir, r["sprint"])) for r in records]
+    resolve_raised(results, records_of)
     known = {(r["sprint"], g["id"]) for r in results for g in r["goals"]}
     for r in results:
         for g in r["goals"]:
@@ -556,6 +657,10 @@ def cmd_goals(records_dir, as_json):
         carried = [g["id"] for g in r["goals"] if g["carried_from"]]
         if carried:
             line += "  | carried: %s" % ", ".join(carried)
+        raised = ["%s from %s%s" % (g["id"], g["raised_from"], "" if (g["source"] or {}).get("read") else ", not read")
+                  for g in r["goals"] if g.get("raised_from")]
+        if raised:
+            line += "  | raised: %s" % ", ".join(raised)
         h = r["hours"]
         if h and h["committed"]:
             line += "  | goal focus %g of %gh (%d%%)" % (
@@ -563,6 +668,10 @@ def cmd_goals(records_dir, as_json):
             if h["unestimated_rows"]:
                 line += ", %d row(s) unestimated" % h["unestimated_rows"]
         print(line)
+        for name, e in sorted(((r.get("capacity") or {}).get("by_person") or {}).items()):
+            print("    capacity: %s %s available, %gh allocated by project%s" % (
+                name or "(the capacity line)", "?" if e["available"] is None else "%gh" % e["available"],
+                e["allocated"], ", %gh not allocated" % e["unallocated"] if e.get("unallocated") else ""))
         for f in r["findings"]:
             print("    ! %s" % f)
     return 1 if any(r["findings"] for r in results) else 0
@@ -596,10 +705,53 @@ def capacity(planning):
         hit = re.match(r"^\s*(\d+(?:\.\d+)?)\s*h?\s*$", r.get("Hours", ""))
         if r.get("Person") and hit:
             out["people"][unbold(r["Person"])] = float(hit.group(1))
+    # Format 2: what each project gets of each person's one availability.
+    out["projects"] = []
+    _, rows = table(planning, PROJECTS_HEADING)
+    for r in rows:
+        hit = HOURS_RE.match(r.get("Hours", ""))
+        if r.get("Project") and hit:
+            out["projects"].append({"project": project_code(unbold(r["Project"])),
+                                    "person": unbold(r.get("Person", "")), "hours": float(hit.group(1))})
     return out
 
 
-def cmd_plan(records_dir, label, calendar, people=None):
+def allocation(cap):
+    """({person: {available, allocated, unallocated, projects}}, findings).
+
+    Each person has one availability across every project (the stated figure
+    counts): allocations above it are raised, below it the difference is time
+    not allocated. A solo record's capacity line is its one person's."""
+    rows = cap.get("projects") or []
+    avail = dict(cap.get("people") or {})
+    if not avail and cap.get("available") is not None:
+        names = {r["person"] for r in rows if r["person"]}
+        avail = {(names.pop() if len(names) == 1 else ""): cap["available"]}
+    solo = list(avail)[0] if len(avail) == 1 else None
+    out, find = {}, []
+    for name, hours in avail.items():
+        out[name] = {"available": hours, "allocated": 0.0, "projects": {}}
+    for r in rows:
+        name = r["person"] or (solo if solo is not None else "")
+        e = out.setdefault(name, {"available": None, "allocated": 0.0, "projects": {}})
+        e["allocated"] = round(e["allocated"] + r["hours"], 2)
+        e["projects"][r["project"]] = round(e["projects"].get(r["project"], 0.0) + r["hours"], 2)
+    for name, e in out.items():
+        who = name or "the capacity line"
+        if e["available"] is None:
+            find.append("capacity by project: %s has hours by project but no availability" % who)
+            e["unallocated"] = None
+        else:
+            if e["allocated"] > e["available"] + 1e-9:
+                find.append("capacity by project: %s is allocated %gh against %gh available, %gh over"
+                            % (who, e["allocated"], e["available"], round(e["allocated"] - e["available"], 2)))
+            e["unallocated"] = round(max(0.0, e["available"] - e["allocated"]), 2) if rows else None
+    return out, find
+
+
+def cmd_plan(records_dir, label, calendar, people=None, portfolio=None):
+    """`portfolio`, when the sprint is planned for one: (label, owner, members,
+    [project refs planned here]); the record is then format 2."""
     path = path_for(records_dir, label)
     if os.path.exists(path):
         sys.exit("%s already exists. A sprint gets one record; append the retro "
@@ -608,18 +760,38 @@ def cmd_plan(records_dir, label, calendar, people=None):
     # the latest record, read before this one exists.
     previous = read_records(records_dir)
     carried = draft_goals(path_for(records_dir, previous[-1]["sprint"])) if previous else []
-    rows = "\n".join("| G%d | draft: %s |  |  |  |" % (i, g.replace("|", "/"))
-                     for i, g in enumerate(carried, 1)) or "|  |  |  |  |  |"
+    v2 = portfolio is not None
+    if v2:
+        rows = "\n".join("| G%d | draft: %s | portfolio |  |  |  |  |" % (i, g.replace("|", "/"))
+                         for i, g in enumerate(carried, 1)) or "|  |  |  |  |  |  |  |"
+    else:
+        rows = "\n".join("| G%d | draft: %s |  |  |  |" % (i, g.replace("|", "/"))
+                         for i, g in enumerate(carried, 1)) or "|  |  |  |  |  |"
+    if v2 and not people:
+        people = ", ".join(portfolio[2])
     # A team's capacity is each person's, and the line above is their sum; a
     # solo sprint keeps the line alone, which is that one person's.
     names = [n.strip() for n in (people or "").split(",") if n.strip()]
     table_ = ("\n### %s\n\nEach person's hours this sprint, without AI. They add up to the line above.\n\n"
               "| Person | Hours |\n|---|---|\n%s\n" % (CAPACITY_HEADING, "\n".join("| %s |  |" % n for n in names))
               ) if len(names) > 1 else ""
+    projects = pointed = ""
+    if v2:
+        who = portfolio[1] if len(names) <= 1 else ""
+        projects = ("\n### %s\n\nWhat each project planned here gets of each person's hours. A person's rows "
+                    "add up to their availability at most; what is left is time not allocated.\n\n"
+                    "| Project | Person | Hours |\n|---|---|---|\n%s\n"
+                    % (PROJECTS_HEADING, "\n".join("| %s | %s |  |" % (ref, who) for ref in portfolio[3])
+                       or "|  |  |  |"))
+        pointed = ("\n### %s\n\nEach project that planned itself in this sitting, and the path to its record.\n\n"
+                   "| Project | Record |\n|---|---|\n|  |  |\n" % POINTED_HEADING)
     os.makedirs(records_dir, exist_ok=True)
     with open(path, "w", encoding="utf-8", newline="\n") as fh:
-        fh.write(PLAN_TEMPLATE.format(label=dated(label, calendar),
-                                      today=date.today().isoformat(), goals=rows, people=table_))
+        fh.write(PLAN_TEMPLATE.format(
+            label=dated(label, calendar), today=date.today().isoformat(), goals=rows, people=table_,
+            header="\n**Portfolio:** %s · **Format:** 2\n" % portfolio[0] if v2 else "",
+            projects=projects, pointed=pointed,
+            goal_help=GOAL_HELP_V2 if v2 else "", goals_table=GOALS_V2 if v2 else GOALS_V1))
     print("Created %s" % path)
     if carried:
         print("  %d draft goal(s) carried from %s - confirm, reword or drop each."
@@ -800,6 +972,185 @@ def grooming_line(r, end, as_of):
             "after the close-out." % (r["sprint"], shows, end))
 
 
+# --- A portfolio's members in the sitting ---------------------------------------
+#
+# A project that plans itself is planned in the portfolio's sitting all the
+# same: its record is written in its own folder, by its own copy of this tool
+# where it has one, and the portfolio's record points to it. Every member,
+# watched ones included, is ranked beside the hours it takes, because they
+# compete for the same hours and attention.
+
+OWN_RECORDS = "Sprints"         # a project's own records: its management folder's Sprints folder
+
+
+def member_scopes(member):
+    """The scopes of a member's WBS registers: how a record names its items."""
+    out = []
+    for p in (member.get("registers") or {}).get("wbs") or []:
+        try:
+            with open(p, encoding="utf-8") as fh:
+                scope = (json.load(fh).get("meta") or {}).get("scope")
+        except (OSError, ValueError):
+            continue
+        if scope:
+            out.append(scope)
+    return out
+
+
+def committed_hours(path, scopes=None):
+    """A record's committed hours, or only those of the items naming one of
+    `scopes`; None when there is no record, which is not the same as nothing
+    committed."""
+    if not path or not os.path.exists(path):
+        return None
+    text = open(path, encoding="utf-8").read()
+    _, rows = table(block(text, "Planning"), "Committed items")
+    total = 0.0
+    for r in rows:
+        item = r.get("Item", "")
+        if item.startswith("~~") or (item.startswith("**") and item.endswith("**")):
+            continue
+        if scopes is not None and not any(item.replace("**", "").strip().lower().startswith(s.lower())
+                                          for s in scopes):
+            continue
+        hit = EFFORT_RE.search(r.get("Effort", ""))
+        total += float(hit.group(1)) if hit else 0.0
+    return round(total, 2)
+
+
+def find_own_copy(tools):
+    """The project's own sprint_record.py, somewhere under its tools folder."""
+    if not tools or not os.path.isdir(tools):
+        return None
+    top = tools.rstrip(os.sep).count(os.sep)
+    for here, dirs, files in os.walk(tools):
+        if here.count(os.sep) - top >= 5:
+            dirs[:] = []
+        if "sprint_record.py" in files:
+            return os.path.join(here, "sprint_record.py")
+    return None
+
+
+def point_to(portfolio_record, ref, record):
+    """Add `| <ref> | <record> |` to the portfolio record's Records pointed to."""
+    text = open(portfolio_record, encoding="utf-8").read()
+    try:
+        rel = os.path.relpath(record, os.path.dirname(portfolio_record))
+    except ValueError:                                  # another drive
+        rel = record
+    rel = rel.replace("\\", "/")
+    at = text.find("### " + POINTED_HEADING)
+    if at < 0:
+        return False
+    head = text[at:]
+    line = "| %s | %s |" % (ref, rel)
+    if line in head.split("\n### ", 1)[0]:
+        return True
+    if "| Project | Record |\n|---|---|\n|  |  |" in head:
+        head = head.replace("|  |  |", line, 1)
+    else:
+        head = head.replace("| Project | Record |\n|---|---|\n", "| Project | Record |\n|---|---|\n%s\n" % line, 1)
+    with open(portfolio_record, "w", encoding="utf-8", newline="\n") as fh:
+        fh.write(text[:at] + head)
+    return True
+
+
+def cmd_plan_member(args):
+    """A project that plans itself, planned in the portfolio's sitting. Its
+    record is written in its own folder, by its own copy of this tool where it
+    has one, and the portfolio's record points to it. A register is written
+    only by the tools installed with it."""
+    PF = portfolio_module()
+    data, reg = PF.load(args.project_register)
+    pf = PF.find(data, args.portfolio)
+    sprint = slug(args.label)
+    want = PF.normal_ref(args.member)
+    members = PF.members_of(data, reg, pf, sprint if PF.SPRINT.match(sprint) else None)
+    m = next((x for x in members if x["ref"] == want), None)
+    if not m:
+        sys.exit("%s is not a member of %s at %s." % (want, PF.label(pf), sprint))
+    if m["mark"] != PF.OWN:
+        sys.exit("%s is %s in %s: %s" % (m["name"], m["mark"], PF.label(pf),
+                 "its items go in the portfolio's own record" if m["mark"] == PF.PLANNED
+                 else "its team plans it; the portfolio only reads it"))
+    if not m["reached"] or not m["prjmgm"]:
+        sys.exit("%s can't be written to: %s" % (m["name"], m["reason"] or "it has no management folder"))
+    records = m["records"] or os.path.join(m["prjmgm"], OWN_RECORDS)
+    calendar = PF.rel_path(reg, pf.get("Conventions"))
+    own = find_own_copy(m["tools"])
+    if own and not m["trusted"]:
+        sys.exit("%s has its own tools (%s) but they are not trusted: set its row's Trusted to Y "
+                 "(prj.py set --trusted Y) to run them, or its team writes its record." % (m["name"], own))
+    if own:
+        out = subprocess.run([sys.executable, own, "plan", records, args.label], capture_output=True, text=True,
+                             encoding="utf-8", env=dict(os.environ, PYTHONIOENCODING="utf-8"))
+        print(out.stdout.strip() or out.stderr.strip())
+        if out.returncode:
+            return out.returncode
+        print("  written by its own copy: %s" % own)
+    else:
+        os.makedirs(records, exist_ok=True)
+        code = cmd_plan(records, args.label, load_calendar(calendar) if calendar and os.path.isfile(calendar)
+                        else None, ", ".join(m["team"]) or None)
+        if code:
+            return code
+        print("  it has no tools of its own, so this copy wrote it")
+    record = path_for(records, args.label)
+    folder = args.records_dir if args.records_dir not in (None, "-") else PF.rel_path(reg, pf.get("Records"))
+    mine = path_for(folder, args.label) if folder else None
+    if mine and os.path.exists(mine) and point_to(mine, m["ref"], record):
+        print("  %s's record points to it, under Records pointed to." % PF.label(pf))
+    else:
+        print("  Plan %s's record, then point to this one: | %s | %s |" % (PF.label(pf), m["ref"], record))
+    return 0
+
+
+def cmd_rank(args):
+    """Every member ranked, watched ones included, beside the hours each takes
+    this sprint: they compete for the same hours and attention. The ranking is
+    an input; the user decides. A member that ranks below a planned-here one
+    but takes more hours is raised - the answer is a conversation with its team
+    or a decision about the involvement, never an edit to its registers."""
+    PF = portfolio_module()
+    import schema as PS
+    data, reg = PF.load(args.project_register)
+    pf = PF.find(data, args.portfolio)
+    sprint = args.sprint or PF.current_sprint(pf, reg)
+    rows = {"P.%s" % r.get("ID"): r for r in data.get("projects") or []}
+    mine = path_for(PF.rel_path(reg, pf.get("Records")) or "", sprint) if sprint else None
+    out = []
+    for m in PF.members_of(data, reg, pf, sprint):
+        row = rows.get(m["ref"]) if not m["ref"].count("#") else None
+        score = PS.score(row) if row else PS.score({"Urgency": m.get("urgency"), "Importance": m.get("importance")})
+        if m["mark"] == PF.PLANNED:
+            hours, src = committed_hours(mine, member_scopes(m)), "this record"
+        elif m.get("home_records"):
+            own = m["home_records"] == m.get("records")
+            hours, src = (committed_hours(path_for(m["home_records"], sprint), None if own else member_scopes(m)),
+                          "its home's record")
+        else:
+            hours, src = committed_hours(path_for(m["records"], sprint) if m.get("records") else None), "its own record"
+        out.append({"ref": m["ref"], "name": m["name"], "mark": m["mark"], "score": score,
+                    "hours": hours, "source": src, "reached": m["reached"]})
+    out.sort(key=lambda x: (x["score"] is None, -(x["score"] or 0), x["ref"]))
+    for i, x in enumerate(out):
+        above = [y for y in out[:i] if y["mark"] == PF.PLANNED and y["hours"] is not None]
+        x["raised"] = [y["ref"] for y in above if x["mark"] != PF.PLANNED and x["hours"] is not None
+                       and x["hours"] > y["hours"]]
+    if args.json:
+        print(json.dumps({"portfolio": PF.label(pf), "sprint": sprint, "members": out}, indent=2, ensure_ascii=False))
+        return 0
+    print("%s, %s: every member ranked by score, with the hours each takes this sprint" % (PF.label(pf), sprint))
+    for i, x in enumerate(out, 1):
+        print("  %2d. %-12s %-30s %-13s %5s  %s" % (
+            i, x["ref"], (x["name"] or "")[:30], x["mark"], "" if x["score"] is None else x["score"],
+            "%gh (%s)" % (x["hours"], x["source"]) if x["hours"] is not None else "hours unknown: no record for %s yet" % sprint))
+        if x["raised"]:
+            print("      ! ranks below %s but takes more hours: a conversation with its team, or a decision "
+                  "about the involvement, recorded as a decision" % ", ".join(x["raised"]))
+    return 0
+
+
 def portfolio_module():
     """project-portfolio-manager's portfolio.py, installed beside this tool."""
     here = os.path.dirname(os.path.realpath(__file__))
@@ -813,6 +1164,15 @@ def portfolio_module():
         sys.path.append(scripts)
     import portfolio as PF
     return PF
+
+
+def project_records(name, register=None):
+    """ref -> a member's own records folder, for raised goals."""
+    PF = portfolio_module()
+    data, reg = PF.load(register)
+    members = PF.members_of(data, reg, PF.find(data, name))
+    folders = {project_code(m["ref"]): m["records"] for m in members}
+    return lambda ref: folders.get(project_code(ref))
 
 
 def portfolio_records(name, register=None, json_out=False):
@@ -832,7 +1192,7 @@ def main():
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="command")
     s = sub.add_parser("plan", help="create the sprint's record")
-    s.add_argument("records_dir")
+    s.add_argument("records_dir", help="the records folder; - for the portfolio's, with --portfolio")
     s.add_argument("label", help='a sprint ID, e.g. "S26.Q3.6", or a label '
                                  'with dates, e.g. "S26.Q3.6 (13-Sep / 26-Sep)"')
     s.add_argument("--calendar", metavar="FILE",
@@ -840,11 +1200,27 @@ def main():
     s.add_argument("--people", metavar="NAMES",
                    help="the core team, comma-separated; with more than one, the record "
                         "gets a Capacity by person table")
+    s.add_argument("--portfolio", metavar="NAME",
+                   help="plan for this portfolio (project-portfolio-manager): a format 2 record, with "
+                        "capacity by project for its planned-here members; its records folder and "
+                        "calendar unless given")
+    s.add_argument("--project-register", dest="project_register")
     for name, helptext in (("review", "append what the sprint delivered"),
                            ("retro", "append how the sprint was worked")):
         s = sub.add_parser(name, help=helptext)
         s.add_argument("records_dir")
         s.add_argument("label", help='the sprint ID planning used, e.g. "S26.Q3.6"')
+    s = sub.add_parser("plan-member", help="a project that plans itself: its record in its own folder")
+    s.add_argument("records_dir", help="the portfolio's records folder, or - for its own")
+    s.add_argument("label")
+    s.add_argument("--portfolio", required=True)
+    s.add_argument("--member", required=True, help="the project's reference, P.12")
+    s.add_argument("--project-register", dest="project_register")
+    s = sub.add_parser("rank", help="every member ranked, watched ones included, with the hours each takes")
+    s.add_argument("--portfolio", required=True)
+    s.add_argument("--sprint")
+    s.add_argument("--project-register", dest="project_register")
+    s.add_argument("--json", action="store_true")
     s = sub.add_parser("goals", help="read every record's goals back, and check the layout")
     s.add_argument("records_dir", nargs="?", help="or --portfolio, for its records folder")
     s.add_argument("--json", action="store_true", help="emit JSON for a report to consume")
@@ -872,18 +1248,39 @@ def main():
     args = p.parse_args()
 
     if args.command == "plan":
-        return cmd_plan(args.records_dir, args.label, load_calendar(args.calendar), args.people)
+        pf, calendar = None, args.calendar
+        if args.portfolio:
+            PF = portfolio_module()
+            data, reg = PF.load(args.project_register)
+            row = PF.find(data, args.portfolio)
+            sprint = slug(args.label)
+            members = PF.members_of(data, reg, row, sprint if PF.SPRINT.match(sprint) else None, (PF.PLANNED,))
+            for line in PF.reach_lines(row, members, sprint):
+                print(line)
+            pf = (PF.label(row), row.get("Owner") or "", row.get("Members") or [],
+                  [m["ref"] for m in members if m["registers"]["wbs"]])
+            if args.records_dir in (None, "-"):
+                args.records_dir = PF.rel_path(reg, row.get("Records"))
+            calendar = calendar or PF.rel_path(reg, row.get("Conventions"))
+        if args.records_dir in (None, "-"):
+            sys.exit("Pass the records folder, or --portfolio with one.")
+        return cmd_plan(args.records_dir, args.label, load_calendar(calendar), args.people, pf)
+    if args.command == "plan-member":
+        return cmd_plan_member(args)
+    if args.command == "rank":
+        return cmd_rank(args)
     if args.command == "review":
         return cmd_review(args.records_dir, args.label)
     if args.command == "retro":
         return cmd_retro(args.records_dir, args.label)
     if args.command == "goals":
-        records = args.records_dir
-        if args.portfolio and not records:
-            records = portfolio_records(args.portfolio, args.project_register, args.json)
+        records, records_of = args.records_dir, None
+        if args.portfolio:
+            records = records or portfolio_records(args.portfolio, args.project_register, args.json)
+            records_of = project_records(args.portfolio, args.project_register)
         if not records:
             sys.exit("Pass the records folder, or --portfolio <name>.")
-        return cmd_goals(records, args.json)
+        return cmd_goals(records, args.json, records_of)
     if args.command == "grooming":
         return cmd_grooming(args.records_dir, args.json, load_calendar(args.calendar))
     if args.command == "status":
